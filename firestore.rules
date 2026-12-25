@@ -1,0 +1,632 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Core Primitives ---
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+    function incoming() { return request.resource.data; }
+    function existing() { return resource.data; }
+    function isSignedIn() { return request.auth != null; }
+
+    function hasVerifiedEmail() {
+      return isSignedIn() &&
+             'email_verified' in request.auth.token &&
+             'email' in request.auth.token &&
+             request.auth.token.email_verified == true &&
+             request.auth.token.email is string;
+    }
+
+    function myEmailLower() {
+      return request.auth.token.email.lower();
+    }
+
+    function isValidEmailDocId(emailKey) {
+      return emailKey is string &&
+             emailKey.size() >= 5 &&
+             emailKey.size() <= 200 &&
+             emailKey == emailKey.lower() &&
+             emailKey.matches('^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$');
+    }
+
+    function isBootstrappedAdmin() {
+      return hasVerifiedEmail() &&
+             myEmailLower() in ['jafarmahmd2022@gmail.com', 'jafarmahmd1998@gmail.com'];
+    }
+
+    function isPreAuthorizedEmail() {
+      return hasVerifiedEmail() &&
+             exists(/databases/$(database)/documents/authorizedEmails/$(myEmailLower()));
+    }
+
+    function myAuthorizedEmailData() {
+      return get(/databases/$(database)/documents/authorizedEmails/$(myEmailLower())).data;
+    }
+
+    function userDocExists() {
+      return isSignedIn() && exists(/databases/$(database)/documents/users/$(request.auth.uid));
+    }
+
+    function myUserData() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+
+    function isApproved() {
+      return isBootstrappedAdmin() || (userDocExists() && myUserData().status == 'approved');
+    }
+
+    function myRole() {
+      return isBootstrappedAdmin() ? 'GENERAL_SUPERVISOR' : (userDocExists() ? myUserData().role : 'UNASSIGNED');
+    }
+
+    function myGroupId() {
+      return userDocExists() ? myUserData().groupId : '';
+    }
+
+    function isGeneralSupervisor() {
+      return isBootstrappedAdmin() || (isApproved() && myRole() == 'GENERAL_SUPERVISOR');
+    }
+
+    function isCategoryLeader() {
+      return isApproved() && myRole() == 'CATEGORY_LEADER';
+    }
+
+    function canViewAllGroups() {
+      return isGeneralSupervisor() || isCategoryLeader();
+    }
+
+    function isGroupLeaderOf(gid) {
+      return isApproved() && myRole() == 'GROUP_LEADER' && myGroupId() == gid;
+    }
+
+    function isGroupAdminOf(gid) {
+      return isApproved() && myRole() == 'GROUP_ADMIN' && myGroupId() == gid;
+    }
+
+    function isMemberOfGroup(gid) {
+      return canViewAllGroups() || isGroupLeaderOf(gid) || isGroupAdminOf(gid);
+    }
+
+    function canManageGroup(gid) {
+      return canViewAllGroups() || isGroupLeaderOf(gid);
+    }
+
+    function isValidTimestamp(ts) {
+      return ts is timestamp && ts <= request.time;
+    }
+
+    function isOptionalString(data, key, maxLen) {
+      return !(key in data) || (data[key] is string && data[key].size() <= maxLen);
+    }
+
+    function isOptionalStringList(data, key, maxItems) {
+      return !(key in data) || (
+        data[key] is list &&
+        data[key].size() <= maxItems &&
+        (data[key].size() == 0 || data[key][0] is string)
+      );
+    }
+
+    // --- Validation Helpers ---
+    function isValidUserAccount(data) {
+      return data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128 &&
+             data.email is string && data.email.size() >= 3 && data.email.size() <= 200 &&
+             data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120 &&
+             data.role in ['UNASSIGNED', 'GENERAL_SUPERVISOR', 'CATEGORY_LEADER', 'GROUP_LEADER', 'GROUP_ADMIN'] &&
+             data.status in ['pending', 'approved', 'rejected', 'suspended'] &&
+             data.groupId is string && data.groupId.size() <= 64 &&
+             isOptionalString(data, 'phone', 40) &&
+             isOptionalString(data, 'photoUrl', 500) &&
+             isOptionalString(data, 'approvedBy', 128) &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidScoutGroup(data) {
+      return data.name is string && data.name.size() >= 2 && data.name.size() <= 120 &&
+             data.shortName is string && data.shortName.size() >= 2 && data.shortName.size() <= 60 &&
+             data.headquarters is bool &&
+             data.orderIndex is int && data.orderIndex >= 0 && data.orderIndex <= 100 &&
+             isOptionalString(data, 'description', 500) &&
+             isOptionalString(data, 'meetingDay', 60) &&
+             isOptionalString(data, 'leaderName', 120) &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidScout(data) {
+      return data.scoutCode is string && data.scoutCode.size() >= 2 && data.scoutCode.size() <= 40 &&
+             data.fullName is string && data.fullName.size() >= 2 && data.fullName.size() <= 120 &&
+             data.birthDate is string && data.birthDate.size() >= 8 && data.birthDate.size() <= 20 &&
+             data.joinDate is string && data.joinDate.size() >= 8 && data.joinDate.size() <= 20 &&
+             data.groupId is string && isValidId(data.groupId) &&
+             data.groupName is string && data.groupName.size() >= 2 && data.groupName.size() <= 120 &&
+             data.scoutLevel == 'SCOUT' &&
+             data.status in ['active', 'archived'] &&
+             data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128 &&
+             data.createdByName is string && data.createdByName.size() >= 1 && data.createdByName.size() <= 120 &&
+             data.version is int && data.version >= 1 &&
+             isOptionalString(data, 'phone', 40) &&
+             isOptionalString(data, 'guardianName', 120) &&
+             isOptionalString(data, 'guardianPhone', 40) &&
+             isOptionalString(data, 'specialty', 120) &&
+             isOptionalString(data, 'notes', 1000) &&
+             isOptionalString(data, 'photoUrl', 500) &&
+             isOptionalStringList(data, 'previousGroups', 30) &&
+             isOptionalStringList(data, 'previousLevels', 30) &&
+             isOptionalStringList(data, 'transferDates', 30) &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidAttendanceSession(data) {
+      return data.groupId is string && isValidId(data.groupId) &&
+             data.title is string && data.title.size() >= 2 && data.title.size() <= 160 &&
+             data.sessionDate is string && data.sessionDate.size() >= 8 && data.sessionDate.size() <= 20 &&
+             data.sessionTime is string && data.sessionTime.size() >= 1 && data.sessionTime.size() <= 20 &&
+             data.presentCount is int && data.presentCount >= 0 && data.presentCount <= 2000 &&
+             data.absentCount is int && data.absentCount >= 0 && data.absentCount <= 2000 &&
+             data.excusedCount is int && data.excusedCount >= 0 && data.excusedCount <= 2000 &&
+             data.recordedBy is string && data.recordedBy.size() >= 1 && data.recordedBy.size() <= 128 &&
+             data.recordedByName is string && data.recordedByName.size() >= 1 && data.recordedByName.size() <= 120 &&
+             isOptionalString(data, 'location', 160) &&
+             isOptionalString(data, 'notes', 1000) &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidAttendanceRecord(data) {
+      return data.sessionId is string && isValidId(data.sessionId) &&
+             data.groupId is string && isValidId(data.groupId) &&
+             data.scoutId is string && isValidId(data.scoutId) &&
+             data.scoutName is string && data.scoutName.size() >= 1 && data.scoutName.size() <= 120 &&
+             data.sessionDate is string && data.sessionDate.size() >= 8 && data.sessionDate.size() <= 20 &&
+             data.status in ['present', 'absent', 'excused'] &&
+             data.recordedBy is string && data.recordedBy.size() >= 1 && data.recordedBy.size() <= 128 &&
+             data.recordedByName is string && data.recordedByName.size() >= 1 && data.recordedByName.size() <= 120 &&
+             isOptionalString(data, 'notes', 500) &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidActivity(data) {
+      return data.groupId is string && isValidId(data.groupId) &&
+             data.activityType is string && data.activityType.size() >= 2 && data.activityType.size() <= 80 &&
+             data.title is string && data.title.size() >= 2 && data.title.size() <= 160 &&
+             data.location is string && data.location.size() >= 1 && data.location.size() <= 160 &&
+             data.activityDate is string && data.activityDate.size() >= 8 && data.activityDate.size() <= 20 &&
+             data.startTime is string && data.startTime.size() >= 1 && data.startTime.size() <= 20 &&
+             data.endTime is string && data.endTime.size() >= 1 && data.endTime.size() <= 20 &&
+             data.status in ['active', 'archived'] &&
+             data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128 &&
+             data.createdByName is string && data.createdByName.size() >= 1 && data.createdByName.size() <= 120 &&
+             data.version is int && data.version >= 1 &&
+             isOptionalString(data, 'description', 2000) &&
+             isOptionalString(data, 'notes', 1000) &&
+             isOptionalStringList(data, 'participantIds', 500) &&
+             isOptionalStringList(data, 'participantNames', 500) &&
+             isOptionalStringList(data, 'photoUrls', 10) &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidFundPayment(data) {
+      return data.groupId is string && isValidId(data.groupId) &&
+             data.scoutId is string && isValidId(data.scoutId) &&
+             data.scoutName is string && data.scoutName.size() >= 1 && data.scoutName.size() <= 120 &&
+             data.year is int && data.year >= 2020 && data.year <= 2100 &&
+             data.month is int && data.month >= 1 && data.month <= 12 &&
+             data.week is int && data.week >= 0 && data.week <= 4 &&
+             data.amountIqd is int && data.amountIqd >= 0 && data.amountIqd <= 30000 &&
+             data.status in ['paid', 'unpaid', 'partial', 'exempt'] &&
+             ((data.status == 'paid' || data.status == 'partial') ? (data.amountIqd >= 1000) : true) &&
+             data.paymentDate is string && data.paymentDate.size() >= 8 && data.paymentDate.size() <= 20 &&
+             data.periodKey is string && data.periodKey.size() >= 5 && data.periodKey.size() <= 180 &&
+             data.recordedBy is string && data.recordedBy.size() >= 1 && data.recordedBy.size() <= 128 &&
+             data.recordedByName is string && data.recordedByName.size() >= 1 && data.recordedByName.size() <= 120 &&
+             isOptionalString(data, 'correctionOfId', 128) &&
+             isOptionalString(data, 'notes', 500) &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidFundExpense(data) {
+      return data.groupId is string && isValidId(data.groupId) &&
+             data.reason is string && data.reason.size() >= 2 && data.reason.size() <= 200 &&
+             data.amountIqd is int && data.amountIqd >= 100 && data.amountIqd <= 100000000 &&
+             data.expenseDate is string && data.expenseDate.size() >= 8 && data.expenseDate.size() <= 20 &&
+             data.responsibleName is string && data.responsibleName.size() >= 2 && data.responsibleName.size() <= 120 &&
+             data.recordedBy is string && data.recordedBy.size() >= 1 && data.recordedBy.size() <= 128 &&
+             data.recordedByName is string && data.recordedByName.size() >= 1 && data.recordedByName.size() <= 120 &&
+             isOptionalString(data, 'receiptUrl', 500) &&
+             isOptionalString(data, 'correctionOfId', 128) &&
+             isOptionalString(data, 'notes', 500) &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidMonthlyReport(data) {
+      return data.groupId is string && isValidId(data.groupId) &&
+             data.groupName is string && data.groupName.size() >= 2 && data.groupName.size() <= 120 &&
+             data.periodType in ['monthly', 'semi_annual', 'annual'] &&
+             data.year is int && data.year >= 2020 && data.year <= 2100 &&
+             data.month is int && data.month >= 0 && data.month <= 12 &&
+             data.half is int && data.half >= 0 && data.half <= 2 &&
+             data.totalScouts is int && data.totalScouts >= 0 &&
+             data.activeScouts is int && data.activeScouts >= 0 &&
+             data.archivedScouts is int && data.archivedScouts >= 0 &&
+             data.totalMeetings is int && data.totalMeetings >= 0 &&
+             (data.attendanceRate is int || data.attendanceRate is float) && data.attendanceRate >= 0 && data.attendanceRate <= 100 &&
+             data.totalActivities is int && data.totalActivities >= 0 &&
+             data.totalIncomeIqd is int && data.totalIncomeIqd >= 0 &&
+             data.totalExpenseIqd is int && data.totalExpenseIqd >= 0 &&
+             data.balanceIqd is int &&
+             data.paidCount is int && data.paidCount >= 0 &&
+             data.unpaidCount is int && data.unpaidCount >= 0 &&
+             data.generatedBy is string && data.generatedBy.size() >= 1 && data.generatedBy.size() <= 128 &&
+             data.generatedByName is string && data.generatedByName.size() >= 1 && data.generatedByName.size() <= 120 &&
+             isValidTimestamp(data.createdAt);
+    }
+
+    function isValidNotification(data) {
+      return data.groupId is string && data.groupId.size() >= 1 && data.groupId.size() <= 64 &&
+             data.title is string && data.title.size() >= 2 && data.title.size() <= 160 &&
+             data.body is string && data.body.size() >= 2 && data.body.size() <= 1000 &&
+             data.type is string && data.type.size() >= 2 && data.type.size() <= 60 &&
+             data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128 &&
+             isOptionalStringList(data, 'targetRoles', 5) &&
+             isValidTimestamp(data.createdAt);
+    }
+
+    function isValidAuditLog(data) {
+      return data.groupId is string && data.groupId.size() >= 1 && data.groupId.size() <= 64 &&
+             data.groupName is string && data.groupName.size() >= 1 && data.groupName.size() <= 120 &&
+             data.entityType is string && data.entityType.size() >= 2 && data.entityType.size() <= 60 &&
+             data.entityId is string && data.entityId.size() >= 1 && data.entityId.size() <= 128 &&
+             data.action is string && data.action.size() >= 2 && data.action.size() <= 80 &&
+             data.actorId is string && data.actorId == request.auth.uid &&
+             data.actorName is string && data.actorName.size() >= 1 && data.actorName.size() <= 120 &&
+             data.actorRole is string && data.actorRole.size() >= 2 && data.actorRole.size() <= 40 &&
+             data.beforeSummary is string && data.beforeSummary.size() <= 1000 &&
+             data.afterSummary is string && data.afterSummary.size() <= 1000 &&
+             isValidTimestamp(data.createdAt);
+    }
+
+    function isValidSettings(data) {
+      return data.orgName is string && data.orgName.size() >= 2 && data.orgName.size() <= 120 &&
+             data.motto is string && data.motto.size() >= 2 && data.motto.size() <= 200 &&
+             data.defaultMonthlyFeeIqd is int && data.defaultMonthlyFeeIqd >= 1000 && data.defaultMonthlyFeeIqd <= 30000 &&
+             data.minFeeIqd is int && data.minFeeIqd >= 0 && data.minFeeIqd <= 30000 &&
+             data.maxFeeIqd is int && data.maxFeeIqd >= 1000 && data.maxFeeIqd <= 100000 &&
+             data.activeYear is int && data.activeYear >= 2020 && data.activeYear <= 2100 &&
+             isOptionalString(data, 'githubRepo', 160) &&
+             data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 128 &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    // --- 1. users ---
+    match /users/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && (
+        request.auth.uid == userId ||
+        canViewAllGroups() ||
+        (isApproved() && isGroupLeaderOf(existing().groupId))
+      );
+      allow list: if isSignedIn() && (
+        canViewAllGroups() ||
+        (isApproved() && resource.data.groupId == myGroupId())
+      );
+
+      allow create: if isSignedIn() && isValidId(userId) &&
+                       request.auth.uid == userId &&
+                       incoming().uid == request.auth.uid &&
+                       incoming().keys().hasAll(['uid', 'email', 'displayName', 'role', 'status', 'groupId', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['uid', 'email', 'displayName', 'phone', 'photoUrl', 'role', 'status', 'groupId', 'approvedBy', 'createdAt', 'updatedAt']) &&
+                       isValidUserAccount(incoming()) && (
+                         (isBootstrappedAdmin() && incoming().role == 'GENERAL_SUPERVISOR' && incoming().status == 'approved') ||
+                         (isPreAuthorizedEmail() &&
+                          incoming().email.lower() == myEmailLower() &&
+                          incoming().status == 'approved' &&
+                          incoming().role == myAuthorizedEmailData().role &&
+                          incoming().groupId == myAuthorizedEmailData().groupId) ||
+                         (!isBootstrappedAdmin() && !isPreAuthorizedEmail() && incoming().role == 'UNASSIGNED' && incoming().status == 'pending' && incoming().groupId == '')
+                       );
+
+      allow update: if isSignedIn() && isValidId(userId) &&
+                       isValidUserAccount(incoming()) &&
+                       incoming().uid == existing().uid &&
+                       incoming().createdAt == existing().createdAt && (
+                         isGeneralSupervisor() ||
+                         (request.auth.uid == userId &&
+                          isPreAuthorizedEmail() &&
+                          existing().status == 'pending' &&
+                          incoming().status == 'approved' &&
+                          incoming().role == myAuthorizedEmailData().role &&
+                          incoming().groupId == myAuthorizedEmailData().groupId &&
+                          incoming().approvedBy == myAuthorizedEmailData().addedBy &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['role', 'status', 'groupId', 'approvedBy', 'updatedAt'])) ||
+                         (request.auth.uid == userId &&
+                          incoming().role == existing().role &&
+                          incoming().status == existing().status &&
+                          incoming().groupId == existing().groupId &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'phone', 'photoUrl', 'updatedAt']))
+                       );
+
+      allow delete: if isGeneralSupervisor() && isValidId(userId) && userId != request.auth.uid;
+    }
+
+    // --- 2. groups ---
+    match /groups/{groupId} {
+      allow get: if isSignedIn() && isValidId(groupId) && isMemberOfGroup(groupId);
+      allow list: if isSignedIn() && (canViewAllGroups() || (isApproved() && resource.data.groupId == myGroupId()));
+
+      allow create: if isGeneralSupervisor() && isValidId(groupId) &&
+                       incoming().keys().hasAll(['name', 'shortName', 'headquarters', 'orderIndex', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['groupId', 'name', 'shortName', 'description', 'headquarters', 'meetingDay', 'leaderName', 'orderIndex', 'createdAt', 'updatedAt']) &&
+                       isValidScoutGroup(incoming());
+
+      allow update: if isSignedIn() && isValidId(groupId) &&
+                       isValidScoutGroup(incoming()) &&
+                       incoming().createdAt == existing().createdAt &&
+                       canViewAllGroups() &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['name', 'shortName', 'description', 'meetingDay', 'leaderName', 'headquarters', 'orderIndex', 'updatedAt']);
+
+      allow delete: if false;
+    }
+
+    // --- 3. scouts ---
+    match /scouts/{scoutId} {
+      allow get: if isSignedIn() && isValidId(scoutId) && isMemberOfGroup(existing().groupId);
+      allow list: if isSignedIn() && (canViewAllGroups() || (isApproved() && resource.data.groupId == myGroupId()));
+
+      allow create: if isSignedIn() && isValidId(scoutId) &&
+                       incoming().createdBy == request.auth.uid &&
+                       incoming().keys().hasAll(['scoutCode', 'fullName', 'birthDate', 'joinDate', 'groupId', 'groupName', 'scoutLevel', 'status', 'createdBy', 'createdByName', 'version', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['scoutCode', 'fullName', 'birthDate', 'phone', 'guardianName', 'guardianPhone', 'joinDate', 'groupId', 'groupName', 'scoutLevel', 'specialty', 'notes', 'photoUrl', 'status', 'previousGroups', 'previousLevels', 'transferDates', 'createdBy', 'createdByName', 'version', 'createdAt', 'updatedAt']) &&
+                       isValidScout(incoming()) &&
+                       canManageGroup(incoming().groupId);
+
+      allow update: if isSignedIn() && isValidId(scoutId) &&
+                       isValidScout(incoming()) &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().createdBy == existing().createdBy &&
+                       incoming().scoutCode == existing().scoutCode && (
+                         canViewAllGroups() ||
+                         (isGroupLeaderOf(existing().groupId) && incoming().groupId == existing().groupId)
+                       ) &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'fullName', 'birthDate', 'phone', 'guardianName', 'guardianPhone',
+                         'joinDate', 'groupId', 'groupName', 'scoutLevel', 'specialty', 'notes',
+                         'photoUrl', 'status', 'previousGroups', 'previousLevels', 'transferDates',
+                         'version', 'updatedAt'
+                       ]);
+
+      allow delete: if isGeneralSupervisor() && isValidId(scoutId);
+    }
+
+    // --- 4. attendanceSessions ---
+    match /attendanceSessions/{sessionId} {
+      allow get: if isSignedIn() && isValidId(sessionId) && isMemberOfGroup(existing().groupId);
+      allow list: if isSignedIn() && (canViewAllGroups() || (isApproved() && resource.data.groupId == myGroupId()));
+
+      allow create: if isSignedIn() && isValidId(sessionId) &&
+                       incoming().recordedBy == request.auth.uid &&
+                       incoming().keys().hasAll(['groupId', 'title', 'sessionDate', 'sessionTime', 'presentCount', 'absentCount', 'excusedCount', 'recordedBy', 'recordedByName', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['groupId', 'title', 'sessionDate', 'sessionTime', 'location', 'notes', 'presentCount', 'absentCount', 'excusedCount', 'recordedBy', 'recordedByName', 'createdAt', 'updatedAt']) &&
+                       isValidAttendanceSession(incoming()) &&
+                       isMemberOfGroup(incoming().groupId);
+
+      allow update: if isSignedIn() && isValidId(sessionId) &&
+                       isValidAttendanceSession(incoming()) &&
+                       incoming().groupId == existing().groupId &&
+                       incoming().createdAt == existing().createdAt &&
+                       isMemberOfGroup(existing().groupId) &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'title', 'sessionDate', 'sessionTime', 'location', 'notes',
+                         'presentCount', 'absentCount', 'excusedCount', 'recordedBy', 'recordedByName', 'updatedAt'
+                       ]);
+
+      allow delete: if isValidId(sessionId) && canManageGroup(existing().groupId);
+    }
+
+    // --- 5. attendanceRecords ---
+    match /attendanceRecords/{recordId} {
+      allow get: if isSignedIn() && isValidId(recordId) && isMemberOfGroup(existing().groupId);
+      allow list: if isSignedIn() && (canViewAllGroups() || (isApproved() && resource.data.groupId == myGroupId()));
+
+      allow create: if isSignedIn() && isValidId(recordId) &&
+                       incoming().recordedBy == request.auth.uid &&
+                       incoming().keys().hasAll(['sessionId', 'groupId', 'scoutId', 'scoutName', 'sessionDate', 'status', 'recordedBy', 'recordedByName', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['sessionId', 'groupId', 'scoutId', 'scoutName', 'sessionDate', 'status', 'notes', 'recordedBy', 'recordedByName', 'createdAt', 'updatedAt']) &&
+                       isValidAttendanceRecord(incoming()) &&
+                       isMemberOfGroup(incoming().groupId);
+
+      allow update: if isSignedIn() && isValidId(recordId) &&
+                       isValidAttendanceRecord(incoming()) &&
+                       incoming().sessionId == existing().sessionId &&
+                       incoming().groupId == existing().groupId &&
+                       incoming().scoutId == existing().scoutId &&
+                       incoming().createdAt == existing().createdAt &&
+                       isMemberOfGroup(existing().groupId) &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['status', 'notes', 'recordedBy', 'recordedByName', 'updatedAt']);
+
+      allow delete: if isValidId(recordId) && canManageGroup(existing().groupId);
+    }
+
+    // --- 6. activities ---
+    match /activities/{activityId} {
+      allow get: if isSignedIn() && isValidId(activityId) && isMemberOfGroup(existing().groupId);
+      allow list: if isSignedIn() && (canViewAllGroups() || (isApproved() && resource.data.groupId == myGroupId()));
+
+      allow create: if isSignedIn() && isValidId(activityId) &&
+                       incoming().createdBy == request.auth.uid &&
+                       incoming().keys().hasAll(['groupId', 'activityType', 'title', 'location', 'activityDate', 'startTime', 'endTime', 'status', 'createdBy', 'createdByName', 'version', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['groupId', 'activityType', 'title', 'location', 'activityDate', 'startTime', 'endTime', 'description', 'notes', 'participantIds', 'participantNames', 'photoUrls', 'status', 'createdBy', 'createdByName', 'version', 'createdAt', 'updatedAt']) &&
+                       isValidActivity(incoming()) &&
+                       isMemberOfGroup(incoming().groupId);
+
+      allow update: if isSignedIn() && isValidId(activityId) &&
+                       isValidActivity(incoming()) &&
+                       incoming().groupId == existing().groupId &&
+                       incoming().createdBy == existing().createdBy &&
+                       incoming().createdAt == existing().createdAt && (
+                         canManageGroup(existing().groupId) ||
+                         (isGroupAdminOf(existing().groupId) && existing().status == 'active' && incoming().status == 'active')
+                       ) &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'activityType', 'title', 'location', 'activityDate', 'startTime', 'endTime',
+                         'description', 'notes', 'participantIds', 'participantNames', 'photoUrls',
+                         'status', 'version', 'updatedAt'
+                       ]);
+
+      allow delete: if isGeneralSupervisor() && isValidId(activityId);
+    }
+
+    // --- 7. fundPayments (STRICT: No delete; no GROUP_ADMIN access) ---
+    match /fundPayments/{paymentId} {
+      allow get: if isSignedIn() && isValidId(paymentId) && canManageGroup(existing().groupId);
+      allow list: if isSignedIn() && (canViewAllGroups() || (isApproved() && myRole() == 'GROUP_LEADER' && resource.data.groupId == myGroupId()));
+
+      allow create: if isSignedIn() && isValidId(paymentId) &&
+                       incoming().recordedBy == request.auth.uid &&
+                       incoming().keys().hasAll(['groupId', 'scoutId', 'scoutName', 'year', 'month', 'week', 'amountIqd', 'status', 'paymentDate', 'periodKey', 'recordedBy', 'recordedByName', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['groupId', 'scoutId', 'scoutName', 'year', 'month', 'week', 'amountIqd', 'status', 'paymentDate', 'periodKey', 'correctionOfId', 'notes', 'recordedBy', 'recordedByName', 'createdAt', 'updatedAt']) &&
+                       isValidFundPayment(incoming()) &&
+                       canManageGroup(incoming().groupId);
+
+      // Financial records are corrected via new correction entries or audited supervisor adjustment
+      allow update: if isGeneralSupervisor() && isValidId(paymentId) &&
+                       isValidFundPayment(incoming()) &&
+                       incoming().groupId == existing().groupId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['notes', 'status', 'updatedAt']);
+
+      allow delete: if false;
+    }
+
+    // --- 8. fundExpenses (STRICT: No delete; no GROUP_ADMIN access) ---
+    match /fundExpenses/{expenseId} {
+      allow get: if isSignedIn() && isValidId(expenseId) && canManageGroup(existing().groupId);
+      allow list: if isSignedIn() && (canViewAllGroups() || (isApproved() && myRole() == 'GROUP_LEADER' && resource.data.groupId == myGroupId()));
+
+      allow create: if isSignedIn() && isValidId(expenseId) &&
+                       incoming().recordedBy == request.auth.uid &&
+                       incoming().keys().hasAll(['groupId', 'reason', 'amountIqd', 'expenseDate', 'responsibleName', 'recordedBy', 'recordedByName', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['groupId', 'reason', 'amountIqd', 'expenseDate', 'responsibleName', 'receiptUrl', 'correctionOfId', 'notes', 'recordedBy', 'recordedByName', 'createdAt', 'updatedAt']) &&
+                       isValidFundExpense(incoming()) &&
+                       canManageGroup(incoming().groupId);
+
+      allow update: if isGeneralSupervisor() && isValidId(expenseId) &&
+                       isValidFundExpense(incoming()) &&
+                       incoming().groupId == existing().groupId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['notes', 'updatedAt']);
+
+      allow delete: if false;
+    }
+
+    // --- 9. monthlyReports ---
+    match /monthlyReports/{reportId} {
+      allow get: if isSignedIn() && isValidId(reportId) && canManageGroup(existing().groupId);
+      allow list: if isSignedIn() && (canViewAllGroups() || (isApproved() && myRole() == 'GROUP_LEADER' && resource.data.groupId == myGroupId()));
+
+      allow create: if isSignedIn() && isValidId(reportId) &&
+                       incoming().generatedBy == request.auth.uid &&
+                       incoming().keys().hasAll(['groupId', 'groupName', 'periodType', 'year', 'month', 'half', 'totalScouts', 'activeScouts', 'archivedScouts', 'totalMeetings', 'attendanceRate', 'totalActivities', 'totalIncomeIqd', 'totalExpenseIqd', 'balanceIqd', 'paidCount', 'unpaidCount', 'generatedBy', 'generatedByName', 'createdAt']) &&
+                       incoming().keys().hasOnly(['groupId', 'groupName', 'periodType', 'year', 'month', 'half', 'totalScouts', 'activeScouts', 'archivedScouts', 'totalMeetings', 'attendanceRate', 'totalActivities', 'totalIncomeIqd', 'totalExpenseIqd', 'balanceIqd', 'paidCount', 'unpaidCount', 'generatedBy', 'generatedByName', 'createdAt']) &&
+                       isValidMonthlyReport(incoming()) &&
+                       canManageGroup(incoming().groupId);
+
+      allow update, delete: if false;
+    }
+
+    // --- 10. notifications ---
+    match /notifications/{notificationId} {
+      allow get: if isSignedIn() && isValidId(notificationId) && isApproved() && (
+        canViewAllGroups() || existing().groupId == 'all' || existing().groupId == myGroupId()
+      );
+      allow list: if isSignedIn() && isApproved() && (
+        canViewAllGroups() || resource.data.groupId == myGroupId() || resource.data.groupId == 'all'
+      );
+
+      allow create: if isSignedIn() && isValidId(notificationId) &&
+                       incoming().createdBy == request.auth.uid &&
+                       incoming().keys().hasAll(['groupId', 'title', 'body', 'type', 'createdBy', 'createdAt']) &&
+                       incoming().keys().hasOnly(['groupId', 'title', 'body', 'type', 'targetRoles', 'createdBy', 'createdAt']) &&
+                       isValidNotification(incoming()) &&
+                       (isMemberOfGroup(incoming().groupId) || (incoming().groupId == 'all' && canViewAllGroups()));
+
+      allow update, delete: if isGeneralSupervisor() && isValidId(notificationId);
+    }
+
+    // --- 11. auditLogs (IMMUTABLE) ---
+    match /auditLogs/{logId} {
+      allow get: if isSignedIn() && isValidId(logId) && (
+        canViewAllGroups() || (isApproved() && myRole() == 'GROUP_LEADER' && existing().groupId == myGroupId())
+      );
+      allow list: if isSignedIn() && (
+        canViewAllGroups() || (isApproved() && myRole() == 'GROUP_LEADER' && resource.data.groupId == myGroupId())
+      );
+
+      allow create: if isSignedIn() && isValidId(logId) &&
+                       incoming().keys().hasAll(['groupId', 'groupName', 'entityType', 'entityId', 'action', 'actorId', 'actorName', 'actorRole', 'beforeSummary', 'afterSummary', 'createdAt']) &&
+                       incoming().keys().hasOnly(['groupId', 'groupName', 'entityType', 'entityId', 'action', 'actorId', 'actorName', 'actorRole', 'beforeSummary', 'afterSummary', 'createdAt']) &&
+                       isValidAuditLog(incoming()) && (
+                         isApproved() && (incoming().groupId == 'all' || isMemberOfGroup(incoming().groupId))
+                       );
+
+      allow update, delete: if false;
+    }
+
+    // --- 12. settings ---
+    match /settings/{settingId} {
+      allow get, list: if isSignedIn() && isApproved();
+      allow create, update: if isGeneralSupervisor() && isValidId(settingId) && isValidSettings(incoming());
+      allow delete: if false;
+    }
+
+    // --- 13. authorizedEmails (Pre-Authorized Email Allowlist) ---
+    function isValidAuthorizedEmail(emailKey, data) {
+      return isValidEmailDocId(emailKey) &&
+             data.email is string &&
+             data.email.lower() == emailKey &&
+             data.role in ['GENERAL_SUPERVISOR', 'CATEGORY_LEADER', 'GROUP_LEADER', 'GROUP_ADMIN'] &&
+             data.groupId is string && data.groupId.size() <= 64 &&
+             (!(data.role in ['GROUP_LEADER', 'GROUP_ADMIN']) || data.groupId.size() >= 1) &&
+             ((data.role in ['GENERAL_SUPERVISOR', 'CATEGORY_LEADER']) ? data.groupId == '' : true) &&
+             isOptionalString(data, 'displayName', 120) &&
+             isOptionalString(data, 'notes', 200) &&
+             data.addedBy is string && data.addedBy.size() >= 1 && data.addedBy.size() <= 128 &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    match /authorizedEmails/{emailKey} {
+      allow get: if isSignedIn() && isValidEmailDocId(emailKey) && (
+        isGeneralSupervisor() ||
+        (hasVerifiedEmail() && myEmailLower() == emailKey)
+      );
+      allow list: if isGeneralSupervisor();
+
+      allow create: if isGeneralSupervisor() &&
+                       incoming().keys().hasAll(['email', 'role', 'groupId', 'addedBy', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['email', 'displayName', 'role', 'groupId', 'notes', 'addedBy', 'createdAt', 'updatedAt']) &&
+                       incoming().addedBy == request.auth.uid &&
+                       isValidAuthorizedEmail(emailKey, incoming());
+
+      allow update: if isGeneralSupervisor() &&
+                       incoming().keys().hasAll(['email', 'role', 'groupId', 'addedBy', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['email', 'displayName', 'role', 'groupId', 'notes', 'addedBy', 'createdAt', 'updatedAt']) &&
+                       incoming().addedBy == request.auth.uid &&
+                       incoming().email == existing().email &&
+                       incoming().createdAt == existing().createdAt &&
+                       isValidAuthorizedEmail(emailKey, incoming());
+
+      allow delete: if isGeneralSupervisor() && isValidEmailDocId(emailKey);
+    }
+  }
+}

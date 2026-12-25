@@ -1,0 +1,1388 @@
+package com.example.data.repository
+
+import com.example.data.model.AccountStatus
+import com.example.data.model.AppNotification
+import com.example.data.model.AppSettings
+import com.example.data.model.AttendanceRecord
+import com.example.data.model.AttendanceSession
+import com.example.data.model.AuditLog
+import com.example.data.model.AuthorizedEmail
+import com.example.data.model.BOOTSTRAPPED_ADMIN_EMAILS
+import com.example.data.model.EmailAuthUtils
+import com.example.data.model.FundExpense
+import com.example.data.model.FundPayment
+import com.example.data.model.MonthlyReport
+import com.example.data.model.ORG_MOTTO_AR
+import com.example.data.model.ORG_NAME_AR
+import com.example.data.model.PRESEEDED_GROUPS
+import com.example.data.model.PaymentStatus
+import com.example.data.model.Scout
+import com.example.data.model.ScoutActivity
+import com.example.data.model.ScoutGroup
+import com.example.data.model.UserAccount
+import com.example.data.model.UserRole
+import com.example.data.util.FormatUtils
+import com.example.data.util.OperationType
+import com.example.data.util.handleFirestoreError
+import com.google.firebase.Firebase
+import com.google.firebase.auth.auth
+import com.google.firebase.firestore.DocumentSnapshot
+import com.google.firebase.firestore.FieldValue
+import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.FirebaseFirestoreException
+import com.google.firebase.firestore.Query
+import com.google.firebase.firestore.snapshots
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.tasks.await
+import org.json.JSONObject
+import java.util.Locale
+import java.util.UUID
+
+class ScoutsRepository(
+    private val db: FirebaseFirestore
+) {
+    private val auth = Firebase.auth
+
+    private fun requireUserId(): String =
+        auth.currentUser?.uid
+            ?: throw IllegalStateException("يجب تسجيل الدخول أولاً قبل الوصول للبيانات.")
+
+    private fun <T> Flow<T>.logAndRethrow(op: OperationType, path: String, expectedUid: String): Flow<T> =
+        catch { error ->
+            val fsError = generateSequence(error) { it.cause }
+                .filterIsInstance<FirebaseFirestoreException>()
+                .firstOrNull()
+            if (fsError == null && error is CancellationException) throw error
+            val ex = fsError ?: (error as? Exception)
+            if (ex != null && auth.currentUser?.uid == expectedUid) {
+                handleFirestoreError(ex, op, path)
+            }
+            throw error
+        }
+
+    // --- User Profile & Approval Workflow ---
+    fun observeCurrentUser(uid: String): Flow<UserAccount?> =
+        db.collection("users").document(uid)
+            .snapshots()
+            .map { snap ->
+                if (!snap.exists()) null
+                else snap.toObject(UserAccount::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+            }
+            .logAndRethrow(OperationType.GET, "users/$uid", uid)
+
+    suspend fun ensureUserProfileExists(): Result<Unit> {
+        val current = auth.currentUser ?: return Result.failure(IllegalStateException("غير مسجل الدخول"))
+        val path = "users/${current.uid}"
+        return try {
+            val docRef = db.collection("users").document(current.uid)
+            val snap = docRef.get().await()
+            val normalizedEmail = EmailAuthUtils.normalize(current.email.orEmpty())
+            val isAdmin = current.isEmailVerified && normalizedEmail in BOOTSTRAPPED_ADMIN_EMAILS
+            val preAuthSnap = if (!isAdmin && current.isEmailVerified && EmailAuthUtils.isValid(normalizedEmail)) {
+                try {
+                    db.collection("authorizedEmails").document(normalizedEmail).get().await()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    null
+                }
+            } else {
+                null
+            }
+            val isPreAuthorized = preAuthSnap != null && preAuthSnap.exists()
+            val preAuthRoleRaw = preAuthSnap?.getString("role")
+            val preAuthRole = UserRole.fromRaw(preAuthRoleRaw).takeIf { it != UserRole.UNASSIGNED }
+            val preAuthGroupId = if (preAuthRole?.canViewAllGroups == true) "" else preAuthSnap?.getString("groupId").orEmpty()
+            val preAuthDisplayName = preAuthSnap?.getString("displayName").orEmpty()
+            val preAuthAddedBy = preAuthSnap?.getString("addedBy").orEmpty()
+            val validPreAuth = isPreAuthorized && preAuthRole != null
+
+            if (!snap.exists()) {
+                val targetRole = when {
+                    isAdmin -> UserRole.GENERAL_SUPERVISOR.name
+                    validPreAuth -> preAuthRole!!.name
+                    else -> UserRole.UNASSIGNED.name
+                }
+                val targetStatus = if (isAdmin || validPreAuth) AccountStatus.APPROVED.raw else AccountStatus.PENDING.raw
+                val targetGroupId = if (validPreAuth) preAuthGroupId else ""
+                val resolvedName = current.displayName?.takeIf { it.isNotBlank() }
+                    ?: preAuthDisplayName.takeIf { it.isNotBlank() }
+                    ?: "قائد كشفي"
+                val payload = mapOf(
+                    "uid" to current.uid,
+                    "email" to (current.email ?: "user@example.com"),
+                    "displayName" to resolvedName,
+                    "photoUrl" to (current.photoUrl?.toString()),
+                    "role" to targetRole,
+                    "status" to targetStatus,
+                    "groupId" to targetGroupId,
+                    "approvedBy" to (if (validPreAuth && preAuthAddedBy.isNotBlank()) preAuthAddedBy else null),
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                ).filterValues { it != null }
+                docRef.set(payload).await()
+            } else if (isAdmin) {
+                val existingStatus = snap.getString("status")
+                val existingRole = snap.getString("role")
+                if (existingStatus != AccountStatus.APPROVED.raw || existingRole != UserRole.GENERAL_SUPERVISOR.name) {
+                    docRef.update(
+                        mapOf(
+                            "role" to UserRole.GENERAL_SUPERVISOR.name,
+                            "status" to AccountStatus.APPROVED.raw,
+                            "groupId" to "",
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    ).await()
+                }
+            } else if (validPreAuth && snap.getString("status") == AccountStatus.PENDING.raw) {
+                docRef.update(
+                    mapOf(
+                        "role" to preAuthRole!!.name,
+                        "status" to AccountStatus.APPROVED.raw,
+                        "groupId" to preAuthGroupId,
+                        "approvedBy" to preAuthAddedBy,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun ensureSeededGroupsAndSettings(actor: UserAccount): Result<Unit> {
+        if (actor.parsedRole != UserRole.GENERAL_SUPERVISOR) return Result.success(Unit)
+        return try {
+            val uid = requireUserId()
+            val existingGroups = db.collection("groups").get().await()
+            val existingIds = existingGroups.documents.map { it.id }.toSet()
+            PRESEEDED_GROUPS.forEach { preset ->
+                if (preset.id !in existingIds) {
+                    val data = mapOf(
+                        "groupId" to preset.id,
+                        "name" to preset.name,
+                        "shortName" to preset.shortName,
+                        "description" to preset.description,
+                        "headquarters" to preset.headquarters,
+                        "meetingDay" to "الجمعة",
+                        "leaderName" to "",
+                        "orderIndex" to preset.orderIndex,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                    db.collection("groups").document(preset.id).set(data).await()
+                }
+            }
+            val settingsRef = db.collection("settings").document("app_config")
+            if (!settingsRef.get().await().exists()) {
+                settingsRef.set(
+                    mapOf(
+                        "orgName" to ORG_NAME_AR,
+                        "motto" to ORG_MOTTO_AR,
+                        "defaultMonthlyFeeIqd" to 5000,
+                        "minFeeIqd" to 1000,
+                        "maxFeeIqd" to 30000,
+                        "activeYear" to FormatUtils.currentYear(),
+                        "githubRepo" to "",
+                        "updatedBy" to uid,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, "groups")
+            Result.failure(e)
+        }
+    }
+
+    fun observeUsers(actor: UserAccount): Flow<List<UserAccount>> {
+        val uid = actor.uid
+        val query: Query = if (actor.parsedRole.canViewAllGroups) {
+            db.collection("users")
+        } else {
+            db.collection("users").whereEqualTo("groupId", actor.groupId)
+        }
+        return query.snapshots()
+            .map { snap ->
+                snap.toObjects(UserAccount::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    .sortedBy { it.parsedStatus.ordinal }
+            }
+            .logAndRethrow(OperationType.LIST, "users", uid)
+    }
+
+    suspend fun updateUserApproval(
+        targetUid: String,
+        newStatus: AccountStatus,
+        newRole: UserRole,
+        newGroupId: String,
+        actor: UserAccount
+    ): Result<Unit> {
+        val path = "users/$targetUid"
+        return try {
+            val uid = requireUserId()
+            db.collection("users").document(targetUid).update(
+                mapOf(
+                    "status" to newStatus.raw,
+                    "role" to newRole.name,
+                    "groupId" to if (newRole.canViewAllGroups) "" else newGroupId,
+                    "approvedBy" to uid,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            writeAuditLog(
+                actor = actor,
+                groupId = if (newGroupId.isBlank()) "all" else newGroupId,
+                groupName = groupDisplayName(newGroupId),
+                entityType = "user",
+                entityId = targetUid,
+                action = "تحديث صلاحية/حالة حساب",
+                before = "",
+                after = "${newStatus.arabicLabel} - ${newRole.arabicLabel}"
+            )
+            emitNotification(
+                groupId = if (newGroupId.isBlank()) "all" else newGroupId,
+                title = "تحديث حالة حساب قائد",
+                body = "تم تغيير حالة الحساب إلى ${newStatus.arabicLabel} برتبة ${newRole.arabicLabel}",
+                type = "account",
+                targetRoles = listOf(UserRole.GENERAL_SUPERVISOR.name)
+            )
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    // --- Pre-Authorized Emails (Allowlist) ---
+    fun observeAuthorizedEmails(actor: UserAccount): Flow<List<AuthorizedEmail>> {
+        val uid = actor.uid
+        return db.collection("authorizedEmails")
+            .snapshots()
+            .map { snap ->
+                snap.toObjects(AuthorizedEmail::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    .sortedBy { it.email.ifBlank { it.id } }
+            }
+            .logAndRethrow(OperationType.LIST, "authorizedEmails", uid)
+    }
+
+    suspend fun saveAuthorizedEmail(
+        rawEmail: String,
+        displayName: String,
+        role: UserRole,
+        groupId: String,
+        notes: String,
+        actor: UserAccount
+    ): Result<Unit> {
+        val emailKey = EmailAuthUtils.normalize(rawEmail)
+        if (!EmailAuthUtils.isValid(emailKey)) {
+            return Result.failure(IllegalArgumentException("صيغة البريد الإلكتروني غير صحيحة."))
+        }
+        if (role == UserRole.UNASSIGNED) {
+            return Result.failure(IllegalArgumentException("يرجى اختيار رتبة صالحة."))
+        }
+        val cleanGroupId = if (role.canViewAllGroups) "" else groupId.trim()
+        if (!role.canViewAllGroups && cleanGroupId.isBlank()) {
+            return Result.failure(IllegalArgumentException("يرجى اختيار الفرقة لهذه الرتبة."))
+        }
+        val path = "authorizedEmails/$emailKey"
+        return try {
+            val uid = requireUserId()
+            val ref = db.collection("authorizedEmails").document(emailKey)
+            val existing = ref.get().await()
+            val basePayload = mutableMapOf<String, Any>(
+                "email" to emailKey,
+                "displayName" to displayName.trim().take(120),
+                "role" to role.name,
+                "groupId" to cleanGroupId,
+                "notes" to notes.trim().take(200),
+                "addedBy" to uid,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            if (existing.exists()) {
+                basePayload["createdAt"] = existing.getTimestamp("createdAt") ?: FieldValue.serverTimestamp()
+            } else {
+                basePayload["createdAt"] = FieldValue.serverTimestamp()
+            }
+            ref.set(basePayload).await()
+            writeAuditLog(
+                actor = actor,
+                groupId = if (cleanGroupId.isBlank()) "all" else cleanGroupId,
+                groupName = groupDisplayName(cleanGroupId),
+                entityType = "authorized_email",
+                entityId = emailKey,
+                action = if (existing.exists()) "تعديل بريد مرخّص به" else "إضافة بريد مرخّص به",
+                before = "",
+                after = "$emailKey - ${role.arabicLabel}"
+            )
+            emitNotification(
+                groupId = if (cleanGroupId.isBlank()) "all" else cleanGroupId,
+                title = if (existing.exists()) "تحديث صلاحية بريد معتمد" else "إضافة بريد مرخّص به",
+                body = "البريد $emailKey مُرخّص برتبة ${role.arabicLabel}",
+                type = "account",
+                targetRoles = listOf(UserRole.GENERAL_SUPERVISOR.name)
+            )
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteAuthorizedEmail(emailKey: String, actor: UserAccount): Result<Unit> {
+        val clean = EmailAuthUtils.normalize(emailKey)
+        val path = "authorizedEmails/$clean"
+        return try {
+            requireUserId()
+            db.collection("authorizedEmails").document(clean).delete().await()
+            writeAuditLog(
+                actor = actor,
+                groupId = "all",
+                groupName = ORG_NAME_AR,
+                entityType = "authorized_email",
+                entityId = clean,
+                action = "إزالة بريد مرخّص به",
+                before = clean,
+                after = "تمت الإزالة من قائمة الترخيص المسبق"
+            )
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
+
+    // --- Groups ---
+    fun observeGroups(actor: UserAccount): Flow<List<ScoutGroup>> {
+        val uid = actor.uid
+        val query: Query = if (actor.parsedRole.canViewAllGroups) {
+            db.collection("groups")
+        } else {
+            db.collection("groups").whereEqualTo("groupId", actor.groupId)
+        }
+        return query.snapshots()
+            .map { snap ->
+                snap.toObjects(ScoutGroup::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    .sortedBy { it.orderIndex }
+            }
+            .logAndRethrow(OperationType.LIST, "groups", uid)
+    }
+
+    suspend fun updateGroupDetails(
+        groupId: String,
+        description: String,
+        meetingDay: String,
+        leaderName: String,
+        actor: UserAccount
+    ): Result<Unit> {
+        val path = "groups/$groupId"
+        return try {
+            requireUserId()
+            if (!actor.parsedRole.canViewAllGroups) {
+                return Result.failure(IllegalStateException("تعديل بيانات الفرقة متاح للمشرف العام وقائد الفئة فقط."))
+            }
+            val cleanDesc = description.trim().take(500)
+            val cleanDay = meetingDay.trim().take(60)
+            val cleanLeader = leaderName.trim().take(120)
+            db.collection("groups").document(groupId).update(
+                mapOf(
+                    "description" to cleanDesc,
+                    "meetingDay" to cleanDay,
+                    "leaderName" to cleanLeader,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            writeAuditLog(
+                actor = actor,
+                groupId = groupId,
+                groupName = groupDisplayName(groupId),
+                entityType = "group",
+                entityId = groupId,
+                action = "تعديل بيانات الفرقة",
+                before = "",
+                after = "القائد: ${cleanLeader.ifBlank { "-" }} | اليوم: ${cleanDay.ifBlank { "-" }}"
+            )
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    // --- Scouts ---
+    fun observeScouts(actor: UserAccount, selectedGroupId: String?): Flow<List<Scout>> {
+        val uid = actor.uid
+        val query: Query = when {
+            !actor.parsedRole.canViewAllGroups -> db.collection("scouts").whereEqualTo("groupId", actor.groupId)
+            !selectedGroupId.isNullOrBlank() -> db.collection("scouts").whereEqualTo("groupId", selectedGroupId)
+            else -> db.collection("scouts")
+        }
+        return query.snapshots()
+            .map { snap ->
+                snap.toObjects(Scout::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    .sortedBy { it.fullName }
+            }
+            .logAndRethrow(OperationType.LIST, "scouts", uid)
+    }
+
+    suspend fun addScout(scout: Scout, actor: UserAccount): Result<Unit> {
+        val docId = "sc_${UUID.randomUUID().toString().replace("-", "").take(14)}"
+        val path = "scouts/$docId"
+        return try {
+            val uid = requireUserId()
+            val code = "MW-${(1000..9999).random()}"
+            val payload = mapOf(
+                "scoutCode" to code,
+                "fullName" to scout.fullName.trim(),
+                "birthDate" to scout.birthDate.trim(),
+                "phone" to scout.phone.trim(),
+                "guardianName" to scout.guardianName.trim(),
+                "guardianPhone" to scout.guardianPhone.trim(),
+                "joinDate" to scout.joinDate.ifBlank { FormatUtils.todayIso() },
+                "groupId" to scout.groupId,
+                "groupName" to groupDisplayName(scout.groupId),
+                "scoutLevel" to scout.scoutLevel,
+                "specialty" to scout.specialty.trim(),
+                "notes" to scout.notes.trim(),
+                "photoUrl" to scout.photoUrl.trim(),
+                "status" to "active",
+                "previousGroups" to emptyList<String>(),
+                "previousLevels" to emptyList<String>(),
+                "transferDates" to emptyList<String>(),
+                "createdBy" to uid,
+                "createdByName" to actor.displayName.ifBlank { "قائد" },
+                "version" to 1,
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            db.collection("scouts").document(docId).set(payload).await()
+            writeAuditLog(
+                actor, scout.groupId, groupDisplayName(scout.groupId),
+                "scout", docId, "إضافة كشاف جديد",
+                "", "${scout.fullName} ($code)"
+            )
+            emitNotification(
+                scout.groupId,
+                "كشاف جديد في ${groupDisplayName(scout.groupId)}",
+                "تم تسجيل الكشاف ${scout.fullName} برقم $code",
+                "scout",
+                listOf(UserRole.GENERAL_SUPERVISOR.name, UserRole.CATEGORY_LEADER.name, UserRole.GROUP_LEADER.name, UserRole.GROUP_ADMIN.name)
+            )
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateScoutWithConflictCheck(
+        existingScout: Scout,
+        updated: Scout,
+        actor: UserAccount
+    ): Result<Unit> {
+        val path = "scouts/${existingScout.id}"
+        return try {
+            requireUserId()
+            val ref = db.collection("scouts").document(existingScout.id)
+            val latest = ref.get().await()
+            val remoteVersion = latest.getLong("version") ?: 1L
+            if (remoteVersion != existingScout.version) {
+                return Result.failure(
+                    IllegalStateException("تعارض مزامنة: تم تعديل بيانات هذا الكشاف من مستخدم آخر. يرجى التحديث وإعادة المحاولة.")
+                )
+            }
+            val prevGroups = existingScout.previousGroups.toMutableList()
+            val prevLevels = existingScout.previousLevels.toMutableList()
+            val transferDates = existingScout.transferDates.toMutableList()
+            if (updated.groupId != existingScout.groupId) {
+                prevGroups.add(existingScout.groupName.ifBlank { groupDisplayName(existingScout.groupId) })
+                transferDates.add("${FormatUtils.todayIso()}: إلى ${groupDisplayName(updated.groupId)}")
+            }
+            if (updated.scoutLevel != existingScout.scoutLevel) {
+                prevLevels.add(existingScout.parsedLevel.arabicLabel)
+            }
+            ref.update(
+                mapOf(
+                    "fullName" to updated.fullName.trim(),
+                    "birthDate" to updated.birthDate.trim(),
+                    "phone" to updated.phone.trim(),
+                    "guardianName" to updated.guardianName.trim(),
+                    "guardianPhone" to updated.guardianPhone.trim(),
+                    "joinDate" to updated.joinDate.trim(),
+                    "groupId" to updated.groupId,
+                    "groupName" to groupDisplayName(updated.groupId),
+                    "scoutLevel" to updated.scoutLevel,
+                    "specialty" to updated.specialty.trim(),
+                    "notes" to updated.notes.trim(),
+                    "photoUrl" to updated.photoUrl.trim(),
+                    "status" to updated.status,
+                    "previousGroups" to prevGroups.takeLast(30),
+                    "previousLevels" to prevLevels.takeLast(30),
+                    "transferDates" to transferDates.takeLast(30),
+                    "version" to remoteVersion + 1L,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            val action = when {
+                updated.groupId != existingScout.groupId -> "نقل كشاف إلى فرقة أخرى"
+                updated.status != existingScout.status -> if (updated.status == "archived") "أرشفة كشاف" else "استعادة كشاف"
+                else -> "تعديل بيانات كشاف"
+            }
+            writeAuditLog(
+                actor, updated.groupId, groupDisplayName(updated.groupId),
+                "scout", existingScout.id, action,
+                "${existingScout.fullName} | ${existingScout.groupName} | ${existingScout.status}",
+                "${updated.fullName} | ${groupDisplayName(updated.groupId)} | ${updated.status}"
+            )
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    // --- Attendance ---
+    fun observeAttendanceSessions(actor: UserAccount, selectedGroupId: String?): Flow<List<AttendanceSession>> {
+        val uid = actor.uid
+        val query: Query = when {
+            !actor.parsedRole.canViewAllGroups -> db.collection("attendanceSessions").whereEqualTo("groupId", actor.groupId)
+            !selectedGroupId.isNullOrBlank() -> db.collection("attendanceSessions").whereEqualTo("groupId", selectedGroupId)
+            else -> db.collection("attendanceSessions")
+        }
+        return query.snapshots()
+            .map { snap ->
+                snap.toObjects(AttendanceSession::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    .sortedByDescending { it.sessionDate }
+            }
+            .logAndRethrow(OperationType.LIST, "attendanceSessions", uid)
+    }
+
+    fun observeAttendanceRecords(actor: UserAccount, selectedGroupId: String?): Flow<List<AttendanceRecord>> {
+        val uid = actor.uid
+        val query: Query = when {
+            !actor.parsedRole.canViewAllGroups -> db.collection("attendanceRecords").whereEqualTo("groupId", actor.groupId)
+            !selectedGroupId.isNullOrBlank() -> db.collection("attendanceRecords").whereEqualTo("groupId", selectedGroupId)
+            else -> db.collection("attendanceRecords")
+        }
+        return query.snapshots()
+            .map { snap ->
+                snap.toObjects(AttendanceRecord::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    .sortedByDescending { it.sessionDate }
+            }
+            .logAndRethrow(OperationType.LIST, "attendanceRecords", uid)
+    }
+
+    suspend fun saveAttendanceSessionWithRecords(
+        groupId: String,
+        title: String,
+        sessionDate: String,
+        sessionTime: String,
+        location: String,
+        notes: String,
+        records: List<Triple<Scout, String, String>>, // Scout, statusRaw, note
+        actor: UserAccount,
+        existingSessionId: String? = null
+    ): Result<Unit> {
+        val sessionId = existingSessionId ?: "att_${UUID.randomUUID().toString().replace("-", "").take(14)}"
+        return try {
+            val uid = requireUserId()
+            val present = records.count { it.second == "present" }
+            val absent = records.count { it.second == "absent" }
+            val excused = records.count { it.second == "excused" }
+            val actorName = actor.displayName.ifBlank { "قائد" }
+
+            val batch = db.batch()
+            val sessionRef = db.collection("attendanceSessions").document(sessionId)
+            if (existingSessionId == null) {
+                batch.set(
+                    sessionRef,
+                    mapOf(
+                        "groupId" to groupId,
+                        "title" to title.trim(),
+                        "sessionDate" to sessionDate,
+                        "sessionTime" to sessionTime,
+                        "location" to location.trim(),
+                        "notes" to notes.trim(),
+                        "presentCount" to present,
+                        "absentCount" to absent,
+                        "excusedCount" to excused,
+                        "recordedBy" to uid,
+                        "recordedByName" to actorName,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            } else {
+                batch.update(
+                    sessionRef,
+                    mapOf(
+                        "title" to title.trim(),
+                        "sessionDate" to sessionDate,
+                        "sessionTime" to sessionTime,
+                        "location" to location.trim(),
+                        "notes" to notes.trim(),
+                        "presentCount" to present,
+                        "absentCount" to absent,
+                        "excusedCount" to excused,
+                        "recordedBy" to uid,
+                        "recordedByName" to actorName,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            }
+
+            // Query existing record IDs when editing so we use update() and preserve immutable fields (createdAt, sessionId, groupId, scoutId)
+            val existingRecordIds = if (existingSessionId != null) {
+                db.collection("attendanceRecords")
+                    .whereEqualTo("sessionId", existingSessionId)
+                    .whereEqualTo("groupId", groupId)
+                    .get()
+                    .await()
+                    .documents
+                    .map { it.id }
+                    .toSet()
+            } else {
+                emptySet()
+            }
+
+            // Deterministic document ID (${sessionId}_${scoutId}) mathematically prevents duplicates
+            records.forEach { (scout, statusRaw, note) ->
+                val recId = "${sessionId}_${scout.id}"
+                val recRef = db.collection("attendanceRecords").document(recId)
+                if (recId in existingRecordIds) {
+                    batch.update(
+                        recRef,
+                        mapOf(
+                            "status" to statusRaw,
+                            "notes" to note.trim(),
+                            "recordedBy" to uid,
+                            "recordedByName" to actorName,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                } else {
+                    batch.set(
+                        recRef,
+                        mapOf(
+                            "sessionId" to sessionId,
+                            "groupId" to groupId,
+                            "scoutId" to scout.id,
+                            "scoutName" to scout.fullName,
+                            "sessionDate" to sessionDate,
+                            "status" to statusRaw,
+                            "notes" to note.trim(),
+                            "recordedBy" to uid,
+                            "recordedByName" to actorName,
+                            "createdAt" to FieldValue.serverTimestamp(),
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                }
+            }
+            batch.commit().await()
+
+            writeAuditLog(
+                actor, groupId, groupDisplayName(groupId),
+                "attendance", sessionId,
+                if (existingSessionId == null) "تسجيل حضور وغياب" else "تعديل سجل حضور وغياب",
+                "", "$title — حاضر: $present | غائب: $absent | معتذر: $excused"
+            )
+            emitNotification(
+                groupId,
+                "ملخص حضور: $title",
+                "حاضر: $present | غائب: $absent | معتذر: $excused (${groupDisplayName(groupId)})",
+                "attendance",
+                listOf(UserRole.GENERAL_SUPERVISOR.name, UserRole.CATEGORY_LEADER.name, UserRole.GROUP_LEADER.name)
+            )
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, "attendanceSessions/$sessionId")
+            Result.failure(e)
+        }
+    }
+
+    // --- Activities ---
+    fun observeActivities(actor: UserAccount, selectedGroupId: String?): Flow<List<ScoutActivity>> {
+        val uid = actor.uid
+        val query: Query = when {
+            !actor.parsedRole.canViewAllGroups -> db.collection("activities").whereEqualTo("groupId", actor.groupId)
+            !selectedGroupId.isNullOrBlank() -> db.collection("activities").whereEqualTo("groupId", selectedGroupId)
+            else -> db.collection("activities")
+        }
+        return query.snapshots()
+            .map { snap ->
+                snap.toObjects(ScoutActivity::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    .sortedByDescending { it.activityDate }
+            }
+            .logAndRethrow(OperationType.LIST, "activities", uid)
+    }
+
+    suspend fun saveActivity(activity: ScoutActivity, actor: UserAccount, isNew: Boolean): Result<Unit> {
+        val docId = if (isNew) "act_${UUID.randomUUID().toString().replace("-", "").take(14)}" else activity.id
+        val path = "activities/$docId"
+        return try {
+            val uid = requireUserId()
+            val ref = db.collection("activities").document(docId)
+            if (isNew) {
+                ref.set(
+                    mapOf(
+                        "groupId" to activity.groupId,
+                        "activityType" to activity.activityType,
+                        "title" to activity.title.trim(),
+                        "location" to activity.location.trim(),
+                        "activityDate" to activity.activityDate,
+                        "startTime" to activity.startTime,
+                        "endTime" to activity.endTime,
+                        "description" to activity.description.trim(),
+                        "notes" to activity.notes.trim(),
+                        "participantIds" to activity.participantIds.take(500),
+                        "participantNames" to activity.participantNames.take(500),
+                        "photoUrls" to activity.photoUrls.take(10),
+                        "status" to "active",
+                        "createdBy" to uid,
+                        "createdByName" to actor.displayName.ifBlank { "قائد" },
+                        "version" to 1,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+                writeAuditLog(
+                    actor, activity.groupId, groupDisplayName(activity.groupId),
+                    "activity", docId, "إضافة نشاط كشفي",
+                    "", "${activity.title} (${activity.participantIds.size} مشارك)"
+                )
+                emitNotification(
+                    activity.groupId,
+                    "نشاط جديد: ${activity.title}",
+                    "${activity.activityType} في ${activity.location} بتاريخ ${activity.activityDate}",
+                    "activity",
+                    listOf(UserRole.GENERAL_SUPERVISOR.name, UserRole.CATEGORY_LEADER.name, UserRole.GROUP_LEADER.name, UserRole.GROUP_ADMIN.name)
+                )
+            } else {
+                val latest = ref.get().await()
+                val remoteVersion = latest.getLong("version") ?: 1L
+                if (remoteVersion != activity.version) {
+                    return Result.failure(IllegalStateException("تعارض مزامنة: تم تعديل هذا النشاط من مستخدم آخر."))
+                }
+                ref.update(
+                    mapOf(
+                        "activityType" to activity.activityType,
+                        "title" to activity.title.trim(),
+                        "location" to activity.location.trim(),
+                        "activityDate" to activity.activityDate,
+                        "startTime" to activity.startTime,
+                        "endTime" to activity.endTime,
+                        "description" to activity.description.trim(),
+                        "notes" to activity.notes.trim(),
+                        "participantIds" to activity.participantIds.take(500),
+                        "participantNames" to activity.participantNames.take(500),
+                        "photoUrls" to activity.photoUrls.take(10),
+                        "status" to activity.status,
+                        "version" to remoteVersion + 1L,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+                writeAuditLog(
+                    actor, activity.groupId, groupDisplayName(activity.groupId),
+                    "activity", docId,
+                    if (activity.status == "archived") "أرشفة نشاط" else "تعديل نشاط",
+                    "", activity.title
+                )
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, if (isNew) OperationType.CREATE else OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    // --- Group Fund (STRICT: non-deletable; blocked for GROUP_ADMIN) ---
+    fun observeFundPayments(actor: UserAccount, selectedGroupId: String?): Flow<List<FundPayment>> {
+        val uid = actor.uid
+        val query: Query = when {
+            !actor.parsedRole.canViewAllGroups -> db.collection("fundPayments").whereEqualTo("groupId", actor.groupId)
+            !selectedGroupId.isNullOrBlank() -> db.collection("fundPayments").whereEqualTo("groupId", selectedGroupId)
+            else -> db.collection("fundPayments")
+        }
+        return query.snapshots()
+            .map { snap ->
+                snap.toObjects(FundPayment::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    .sortedByDescending { it.paymentDate }
+            }
+            .logAndRethrow(OperationType.LIST, "fundPayments", uid)
+    }
+
+    fun observeFundExpenses(actor: UserAccount, selectedGroupId: String?): Flow<List<FundExpense>> {
+        val uid = actor.uid
+        val query: Query = when {
+            !actor.parsedRole.canViewAllGroups -> db.collection("fundExpenses").whereEqualTo("groupId", actor.groupId)
+            !selectedGroupId.isNullOrBlank() -> db.collection("fundExpenses").whereEqualTo("groupId", selectedGroupId)
+            else -> db.collection("fundExpenses")
+        }
+        return query.snapshots()
+            .map { snap ->
+                snap.toObjects(FundExpense::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    .sortedByDescending { it.expenseDate }
+            }
+            .logAndRethrow(OperationType.LIST, "fundExpenses", uid)
+    }
+
+    suspend fun recordFundPayment(payment: FundPayment, actor: UserAccount): Result<Unit> {
+        val docId = "pay_${UUID.randomUUID().toString().replace("-", "").take(14)}"
+        val path = "fundPayments/$docId"
+        return try {
+            val uid = requireUserId()
+            val status = PaymentStatus.fromRaw(payment.status)
+            if ((status == PaymentStatus.PAID || status == PaymentStatus.PARTIAL) && payment.amountIqd !in 1000L..30000L) {
+                return Result.failure(IllegalArgumentException("المبلغ يجب أن يكون بين 1,000 و 30,000 دينار عراقي."))
+            }
+            val periodKey = "${payment.groupId}_${payment.scoutId}_${payment.year}_${payment.month}_${payment.week}"
+            val payload = mapOf(
+                "groupId" to payment.groupId,
+                "scoutId" to payment.scoutId,
+                "scoutName" to payment.scoutName,
+                "year" to payment.year,
+                "month" to payment.month,
+                "week" to payment.week,
+                "amountIqd" to payment.amountIqd,
+                "status" to payment.status,
+                "paymentDate" to payment.paymentDate.ifBlank { FormatUtils.todayIso() },
+                "periodKey" to periodKey,
+                "correctionOfId" to payment.correctionOfId,
+                "notes" to payment.notes.trim(),
+                "recordedBy" to uid,
+                "recordedByName" to actor.displayName.ifBlank { "قائد" },
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            db.collection("fundPayments").document(docId).set(payload).await()
+            writeAuditLog(
+                actor, payment.groupId, groupDisplayName(payment.groupId),
+                "fundPayment", docId,
+                if (payment.correctionOfId.isNotBlank()) "سجل تصحيح مالي" else "تسجيل اشتراك مالي",
+                payment.correctionOfId,
+                "${payment.scoutName} | ${FormatUtils.formatIqd(payment.amountIqd)} | ${status.arabicLabel}"
+            )
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun recordFundExpense(expense: FundExpense, actor: UserAccount): Result<Unit> {
+        val docId = "exp_${UUID.randomUUID().toString().replace("-", "").take(14)}"
+        val path = "fundExpenses/$docId"
+        return try {
+            val uid = requireUserId()
+            if (expense.amountIqd < 100L) {
+                return Result.failure(IllegalArgumentException("مبلغ المصروف يجب أن يكون أكبر من 100 دينار عراقي."))
+            }
+            val payload = mapOf(
+                "groupId" to expense.groupId,
+                "reason" to expense.reason.trim(),
+                "amountIqd" to expense.amountIqd,
+                "expenseDate" to expense.expenseDate.ifBlank { FormatUtils.todayIso() },
+                "responsibleName" to expense.responsibleName.trim().ifBlank { actor.displayName },
+                "receiptUrl" to expense.receiptUrl.trim(),
+                "correctionOfId" to expense.correctionOfId,
+                "notes" to expense.notes.trim(),
+                "recordedBy" to uid,
+                "recordedByName" to actor.displayName.ifBlank { "قائد" },
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            db.collection("fundExpenses").document(docId).set(payload).await()
+            writeAuditLog(
+                actor, expense.groupId, groupDisplayName(expense.groupId),
+                "fundExpense", docId,
+                if (expense.correctionOfId.isNotBlank()) "سجل تصحيح مصروف" else "تسجيل مصروف مالي",
+                expense.correctionOfId,
+                "${expense.reason} | ${FormatUtils.formatIqd(expense.amountIqd)}"
+            )
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    // --- Reports ---
+    fun observeReports(actor: UserAccount, selectedGroupId: String?): Flow<List<MonthlyReport>> {
+        val uid = actor.uid
+        val query: Query = when {
+            !actor.parsedRole.canViewAllGroups -> db.collection("monthlyReports").whereEqualTo("groupId", actor.groupId)
+            !selectedGroupId.isNullOrBlank() -> db.collection("monthlyReports").whereEqualTo("groupId", selectedGroupId)
+            else -> db.collection("monthlyReports")
+        }
+        return query.snapshots()
+            .map { snap ->
+                snap.toObjects(MonthlyReport::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    .sortedByDescending { it.createdAt?.seconds ?: 0L }
+            }
+            .logAndRethrow(OperationType.LIST, "monthlyReports", uid)
+    }
+
+    suspend fun saveReport(report: MonthlyReport, actor: UserAccount): Result<Unit> {
+        val docId = "rep_${UUID.randomUUID().toString().replace("-", "").take(14)}"
+        return try {
+            val uid = requireUserId()
+            db.collection("monthlyReports").document(docId).set(
+                mapOf(
+                    "groupId" to report.groupId,
+                    "groupName" to report.groupName,
+                    "periodType" to report.periodType,
+                    "year" to report.year,
+                    "month" to report.month,
+                    "half" to report.half,
+                    "totalScouts" to report.totalScouts,
+                    "activeScouts" to report.activeScouts,
+                    "archivedScouts" to report.archivedScouts,
+                    "totalMeetings" to report.totalMeetings,
+                    "attendanceRate" to report.attendanceRate,
+                    "totalActivities" to report.totalActivities,
+                    "totalIncomeIqd" to report.totalIncomeIqd,
+                    "totalExpenseIqd" to report.totalExpenseIqd,
+                    "balanceIqd" to report.balanceIqd,
+                    "paidCount" to report.paidCount,
+                    "unpaidCount" to report.unpaidCount,
+                    "generatedBy" to uid,
+                    "generatedByName" to actor.displayName.ifBlank { "قائد" },
+                    "createdAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            emitNotification(
+                report.groupId,
+                "تقرير جديد: ${report.groupName}",
+                "الإيرادات: ${FormatUtils.formatIqd(report.totalIncomeIqd)} | المصروفات: ${FormatUtils.formatIqd(report.totalExpenseIqd)} | الرصيد: ${FormatUtils.formatIqd(report.balanceIqd)} | المسددون: ${report.paidCount} | غير المسددين: ${report.unpaidCount}",
+                "report",
+                listOf(UserRole.GENERAL_SUPERVISOR.name, UserRole.CATEGORY_LEADER.name, UserRole.GROUP_LEADER.name)
+            )
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, "monthlyReports/$docId")
+            Result.failure(e)
+        }
+    }
+
+    // --- Notifications ---
+    fun observeNotifications(actor: UserAccount): Flow<List<AppNotification>> {
+        val uid = actor.uid
+        val query: Query = if (actor.parsedRole.canViewAllGroups) {
+            db.collection("notifications")
+        } else {
+            db.collection("notifications").whereIn("groupId", listOf(actor.groupId, "all"))
+        }
+        return query.snapshots()
+            .map { snap ->
+                snap.toObjects(AppNotification::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    .sortedByDescending { it.createdAt?.seconds ?: 0L }
+                    .take(100)
+            }
+            .logAndRethrow(OperationType.LIST, "notifications", uid)
+    }
+
+    // --- Audit Logs (Immutable) ---
+    fun observeAuditLogs(actor: UserAccount, selectedGroupId: String?): Flow<List<AuditLog>> {
+        val uid = actor.uid
+        val query: Query = when {
+            !actor.parsedRole.canViewAllGroups -> db.collection("auditLogs").whereEqualTo("groupId", actor.groupId)
+            !selectedGroupId.isNullOrBlank() -> db.collection("auditLogs").whereEqualTo("groupId", selectedGroupId)
+            else -> db.collection("auditLogs")
+        }
+        return query.snapshots()
+            .map { snap ->
+                snap.toObjects(AuditLog::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    .sortedByDescending { it.createdAt?.seconds ?: 0L }
+                    .take(150)
+            }
+            .logAndRethrow(OperationType.LIST, "auditLogs", uid)
+    }
+
+    // --- Settings ---
+    fun observeSettings(uid: String): Flow<AppSettings?> =
+        db.collection("settings").document("app_config")
+            .snapshots()
+            .map { snap ->
+                if (!snap.exists()) null
+                else snap.toObject(AppSettings::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+            }
+            .logAndRethrow(OperationType.GET, "settings/app_config", uid)
+
+    suspend fun updateSettings(settings: AppSettings, actor: UserAccount): Result<Unit> {
+        return try {
+            val uid = requireUserId()
+            db.collection("settings").document("app_config").set(
+                mapOf(
+                    "orgName" to settings.orgName.trim().ifBlank { ORG_NAME_AR },
+                    "motto" to settings.motto.trim().ifBlank { ORG_MOTTO_AR },
+                    "defaultMonthlyFeeIqd" to settings.defaultMonthlyFeeIqd.coerceIn(1000L, 30000L),
+                    "minFeeIqd" to settings.minFeeIqd.coerceIn(0L, 30000L),
+                    "maxFeeIqd" to settings.maxFeeIqd.coerceIn(1000L, 100000L),
+                    "activeYear" to settings.activeYear.coerceIn(2020L, 2100L),
+                    "githubRepo" to settings.githubRepo.trim().take(160),
+                    "updatedBy" to uid,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            writeAuditLog(
+                actor, "all", ORG_NAME_AR,
+                "settings", "app_config", "تحديث إعدادات الجمعية",
+                "", "الاشتراك الافتراضي: ${FormatUtils.formatIqd(settings.defaultMonthlyFeeIqd)}"
+            )
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, "settings/app_config")
+            Result.failure(e)
+        }
+    }
+
+    // --- Backup Restore (General Supervisor only) ---
+    suspend fun restoreBackupJson(jsonText: String, actor: UserAccount): Result<String> {
+        return try {
+            val uid = requireUserId()
+            if (actor.parsedRole != UserRole.GENERAL_SUPERVISOR) {
+                return Result.failure(IllegalStateException("استعادة النسخة الاحتياطية متاحة للمشرف العام فقط."))
+            }
+            val root = JSONObject(jsonText)
+            val validGroupIds = PRESEEDED_GROUPS.map { it.id }.toSet()
+            val actorName = actor.displayName.ifBlank { "المشرف العام" }
+            val idRegex = Regex("^[a-zA-Z0-9_\\-]+$")
+
+            val operations = mutableListOf<Pair<String, Map<String, Any>>>()
+            var scoutsCount = 0
+            var sessionsCount = 0
+            var activitiesCount = 0
+            var paymentsCount = 0
+            var expensesCount = 0
+            var skippedCount = 0
+
+            root.optJSONArray("scouts")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val fullName = o.optString("fullName").trim()
+                    val gid = o.optString("groupId").trim()
+                    if (fullName.length < 2 || gid !in validGroupIds) {
+                        skippedCount++
+                        continue
+                    }
+                    val code = o.optString("scoutCode").trim().takeIf { it.length in 2..40 }
+                        ?: "MW-${(1000..9999).random()}"
+                    val birthDate = o.optString("birthDate").trim().takeIf { it.length in 8..20 } ?: "2012-01-01"
+                    val joinDate = o.optString("joinDate").trim().takeIf { it.length in 8..20 } ?: FormatUtils.todayIso()
+                    val status = o.optString("status").trim().takeIf { it == "active" || it == "archived" } ?: "active"
+                    val docId = "sc_rst_${UUID.randomUUID().toString().replace("-", "").take(12)}"
+                    operations.add(
+                        "scouts/$docId" to mapOf(
+                            "scoutCode" to code,
+                            "fullName" to fullName.take(120),
+                            "birthDate" to birthDate,
+                            "phone" to o.optString("phone").trim().take(40),
+                            "guardianName" to o.optString("guardianName").trim().take(120),
+                            "guardianPhone" to o.optString("guardianPhone").trim().take(40),
+                            "joinDate" to joinDate,
+                            "groupId" to gid,
+                            "groupName" to groupDisplayName(gid),
+                            "scoutLevel" to "SCOUT",
+                            "specialty" to o.optString("specialty").trim().take(120),
+                            "notes" to o.optString("notes").trim().take(1000),
+                            "photoUrl" to "",
+                            "status" to status,
+                            "previousGroups" to emptyList<String>(),
+                            "previousLevels" to emptyList<String>(),
+                            "transferDates" to emptyList<String>(),
+                            "createdBy" to uid,
+                            "createdByName" to actorName,
+                            "version" to 1,
+                            "createdAt" to FieldValue.serverTimestamp(),
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                    scoutsCount++
+                }
+            }
+
+            root.optJSONArray("attendanceSessions")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val title = o.optString("title").trim()
+                    val gid = o.optString("groupId").trim()
+                    val date = o.optString("sessionDate").trim()
+                    if (title.length < 2 || gid !in validGroupIds || date.length !in 8..20) {
+                        skippedCount++
+                        continue
+                    }
+                    val docId = "att_rst_${UUID.randomUUID().toString().replace("-", "").take(12)}"
+                    operations.add(
+                        "attendanceSessions/$docId" to mapOf(
+                            "groupId" to gid,
+                            "title" to title.take(160),
+                            "sessionDate" to date,
+                            "sessionTime" to o.optString("sessionTime").trim().ifBlank { "16:00" }.take(20),
+                            "location" to o.optString("location").trim().take(160),
+                            "notes" to o.optString("notes").trim().take(1000),
+                            "presentCount" to o.optInt("presentCount", 0).coerceIn(0, 2000),
+                            "absentCount" to o.optInt("absentCount", 0).coerceIn(0, 2000),
+                            "excusedCount" to o.optInt("excusedCount", 0).coerceIn(0, 2000),
+                            "recordedBy" to uid,
+                            "recordedByName" to actorName,
+                            "createdAt" to FieldValue.serverTimestamp(),
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                    sessionsCount++
+                }
+            }
+
+            root.optJSONArray("activities")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val title = o.optString("title").trim()
+                    val gid = o.optString("groupId").trim()
+                    val date = o.optString("activityDate").trim()
+                    if (title.length < 2 || gid !in validGroupIds || date.length !in 8..20) {
+                        skippedCount++
+                        continue
+                    }
+                    val pIds = o.optJSONArray("participantIds")?.let { pArr ->
+                        (0 until pArr.length()).mapNotNull { idx -> pArr.optString(idx).takeIf { it.isNotBlank() } }.take(500)
+                    } ?: emptyList()
+                    val pNames = o.optJSONArray("participantNames")?.let { pArr ->
+                        (0 until pArr.length()).mapNotNull { idx -> pArr.optString(idx).takeIf { it.isNotBlank() } }.take(500)
+                    } ?: emptyList()
+                    val status = o.optString("status").trim().takeIf { it == "active" || it == "archived" } ?: "active"
+                    val docId = "act_rst_${UUID.randomUUID().toString().replace("-", "").take(12)}"
+                    operations.add(
+                        "activities/$docId" to mapOf(
+                            "groupId" to gid,
+                            "activityType" to o.optString("activityType").trim().ifBlank { "اجتماع كشفي" }.take(80),
+                            "title" to title.take(160),
+                            "location" to o.optString("location").trim().ifBlank { "المقر" }.take(160),
+                            "activityDate" to date,
+                            "startTime" to o.optString("startTime").trim().ifBlank { "16:00" }.take(20),
+                            "endTime" to o.optString("endTime").trim().ifBlank { "18:00" }.take(20),
+                            "description" to o.optString("description").trim().take(2000),
+                            "notes" to o.optString("notes").trim().take(1000),
+                            "participantIds" to pIds,
+                            "participantNames" to pNames,
+                            "photoUrls" to emptyList<String>(),
+                            "status" to status,
+                            "createdBy" to uid,
+                            "createdByName" to actorName,
+                            "version" to 1,
+                            "createdAt" to FieldValue.serverTimestamp(),
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                    activitiesCount++
+                }
+            }
+
+            root.optJSONArray("fundPayments")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val gid = o.optString("groupId").trim()
+                    val scoutId = o.optString("scoutId").trim()
+                    val scoutName = o.optString("scoutName").trim()
+                    val statusRaw = o.optString("status").trim().takeIf {
+                        it in listOf("paid", "unpaid", "partial", "exempt")
+                    } ?: "paid"
+                    val amount = o.optLong("amountIqd", 0L)
+                    val year = o.optInt("year", FormatUtils.currentYear())
+                    val month = o.optInt("month", FormatUtils.currentMonth())
+                    val week = o.optInt("week", 0)
+                    val payDate = o.optString("paymentDate").trim()
+                    val validAmount = if (statusRaw == "paid" || statusRaw == "partial") amount in 1000L..30000L else amount in 0L..30000L
+                    if (gid !in validGroupIds || !idRegex.matches(scoutId) || scoutName.isBlank() ||
+                        !validAmount || year !in 2020..2100 || month !in 1..12 || week !in 0..4 || payDate.length !in 8..20
+                    ) {
+                        skippedCount++
+                        continue
+                    }
+                    val docId = "pay_rst_${UUID.randomUUID().toString().replace("-", "").take(12)}"
+                    val periodKey = "${gid}_${scoutId}_${year}_${month}_${week}"
+                    operations.add(
+                        "fundPayments/$docId" to mapOf(
+                            "groupId" to gid,
+                            "scoutId" to scoutId,
+                            "scoutName" to scoutName.take(120),
+                            "year" to year,
+                            "month" to month,
+                            "week" to week,
+                            "amountIqd" to amount,
+                            "status" to statusRaw,
+                            "paymentDate" to payDate,
+                            "periodKey" to periodKey.take(180),
+                            "correctionOfId" to "",
+                            "notes" to o.optString("notes").trim().take(500),
+                            "recordedBy" to uid,
+                            "recordedByName" to actorName,
+                            "createdAt" to FieldValue.serverTimestamp(),
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                    paymentsCount++
+                }
+            }
+
+            root.optJSONArray("fundExpenses")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val gid = o.optString("groupId").trim()
+                    val reason = o.optString("reason").trim()
+                    val amount = o.optLong("amountIqd", 0L)
+                    val expDate = o.optString("expenseDate").trim()
+                    if (gid !in validGroupIds || reason.length < 2 || amount !in 100L..100000000L || expDate.length !in 8..20) {
+                        skippedCount++
+                        continue
+                    }
+                    val docId = "exp_rst_${UUID.randomUUID().toString().replace("-", "").take(12)}"
+                    operations.add(
+                        "fundExpenses/$docId" to mapOf(
+                            "groupId" to gid,
+                            "reason" to reason.take(200),
+                            "amountIqd" to amount,
+                            "expenseDate" to expDate,
+                            "responsibleName" to o.optString("responsibleName").trim().ifBlank { actorName }.take(120),
+                            "receiptUrl" to "",
+                            "correctionOfId" to "",
+                            "notes" to o.optString("notes").trim().take(500),
+                            "recordedBy" to uid,
+                            "recordedByName" to actorName,
+                            "createdAt" to FieldValue.serverTimestamp(),
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                    expensesCount++
+                }
+            }
+
+            if (operations.isEmpty()) {
+                return Result.failure(IllegalArgumentException("لم يتم العثور على سجلات صالحة للاستعادة في الملف."))
+            }
+
+            operations.chunked(400).forEach { chunk ->
+                val batch = db.batch()
+                chunk.forEach { (path, data) ->
+                    batch.set(db.document(path), data)
+                }
+                batch.commit().await()
+            }
+
+            val summary = "كشافون: $scoutsCount | اجتماعات: $sessionsCount | أنشطة: $activitiesCount | دفعات: $paymentsCount | مصروفات: $expensesCount" +
+                if (skippedCount > 0) " | متخطى: $skippedCount" else ""
+            writeAuditLog(
+                actor = actor,
+                groupId = "all",
+                groupName = ORG_NAME_AR,
+                entityType = "backup",
+                entityId = "restore_${FormatUtils.todayIso()}",
+                action = "استعادة نسخة احتياطية JSON",
+                before = "",
+                after = summary
+            )
+            Result.success("تمت الاستعادة بنجاح — $summary")
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, "backup/restore")
+            Result.failure(e)
+        }
+    }
+
+    private suspend fun writeAuditLog(
+        actor: UserAccount,
+        groupId: String,
+        groupName: String,
+        entityType: String,
+        entityId: String,
+        action: String,
+        before: String,
+        after: String
+    ) {
+        val logId = "log_${UUID.randomUUID().toString().replace("-", "").take(14)}"
+        try {
+            db.collection("auditLogs").document(logId).set(
+                mapOf(
+                    "groupId" to groupId.ifBlank { "all" },
+                    "groupName" to groupName.ifBlank { ORG_NAME_AR },
+                    "entityType" to entityType,
+                    "entityId" to entityId,
+                    "action" to action,
+                    "actorId" to actor.uid,
+                    "actorName" to actor.displayName.ifBlank { actor.email },
+                    "actorRole" to actor.role,
+                    "beforeSummary" to before.take(1000),
+                    "afterSummary" to after.take(1000),
+                    "createdAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, "auditLogs/$logId")
+        }
+    }
+
+    private suspend fun emitNotification(
+        groupId: String,
+        title: String,
+        body: String,
+        type: String,
+        targetRoles: List<String>
+    ) {
+        val uid = auth.currentUser?.uid ?: return
+        val notifId = "ntf_${UUID.randomUUID().toString().replace("-", "").take(14)}"
+        try {
+            db.collection("notifications").document(notifId).set(
+                mapOf(
+                    "groupId" to groupId.ifBlank { "all" },
+                    "title" to title.take(160),
+                    "body" to body.take(1000),
+                    "type" to type.take(60),
+                    "targetRoles" to targetRoles.take(5),
+                    "createdBy" to uid,
+                    "createdAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, "notifications/$notifId")
+        }
+    }
+
+    companion object {
+        fun groupDisplayName(groupId: String): String =
+            PRESEEDED_GROUPS.firstOrNull { it.id == groupId }?.name ?: "جمعية كشافة الموعود"
+    }
+}

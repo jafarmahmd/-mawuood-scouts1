@@ -1,0 +1,6 @@
+{
+  "name": "كشافة الموعود",
+  "description": "إدارة جمعية كشافة الموعود الإسلامية - نظام إداري متكامل لإدارة الفرق والكشافين والحضور والصناديق المالية والأنشطة والتقارير والمزامنة الفورية.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

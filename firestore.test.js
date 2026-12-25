@@ -1,0 +1,540 @@
+const {
+  initializeTestEnvironment,
+  assertFails,
+  assertSucceeds,
+} = require("@firebase/rules-unit-testing");
+const { test, before, after, beforeEach } = require("node:test");
+const fs = require("node:fs");
+
+let testEnv;
+const PROJECT_ID = process.env.GCP_PROJECT || "demo-no-project";
+const ADMIN_UID = "admin_supervisor";
+const ADMIN_EMAIL = "jafarmahmd1998@gmail.com";
+const CAT_UID = "cat_leader_1";
+const LEADER_G1_UID = "leader_g1";
+const ADMIN_G1_UID = "admin_g1";
+const LEADER_G2_UID = "leader_g2";
+const PENDING_UID = "pending_new_user";
+
+const G1 = "liwa_al_hamd";
+const G2 = "imam_ali";
+
+const [emulatorHost, emulatorPortStr] = (process.env.FIRESTORE_EMULATOR_HOST || "127.0.0.1:8085").split(":");
+const emulatorPort = parseInt(emulatorPortStr, 10);
+
+const pastDate = () => new Date(Date.now() - 5000);
+const futureDate = () => new Date(Date.now() + 60000);
+
+async function seedUsersAndGroups() {
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    const ts = pastDate();
+    await db.collection("users").doc(ADMIN_UID).set({
+      uid: ADMIN_UID,
+      email: ADMIN_EMAIL,
+      displayName: "المشرف العام",
+      role: "GENERAL_SUPERVISOR",
+      status: "approved",
+      groupId: "",
+      createdAt: ts,
+      updatedAt: ts,
+    });
+    await db.collection("users").doc(CAT_UID).set({
+      uid: CAT_UID,
+      email: "cat@example.com",
+      displayName: "قائد الفئة",
+      role: "CATEGORY_LEADER",
+      status: "approved",
+      groupId: "",
+      createdAt: ts,
+      updatedAt: ts,
+    });
+    await db.collection("users").doc(LEADER_G1_UID).set({
+      uid: LEADER_G1_UID,
+      email: "lg1@example.com",
+      displayName: "قائد لواء الحمد",
+      role: "GROUP_LEADER",
+      status: "approved",
+      groupId: G1,
+      createdAt: ts,
+      updatedAt: ts,
+    });
+    await db.collection("users").doc(ADMIN_G1_UID).set({
+      uid: ADMIN_G1_UID,
+      email: "ag1@example.com",
+      displayName: "إداري لواء الحمد",
+      role: "GROUP_ADMIN",
+      status: "approved",
+      groupId: G1,
+      createdAt: ts,
+      updatedAt: ts,
+    });
+    await db.collection("users").doc(LEADER_G2_UID).set({
+      uid: LEADER_G2_UID,
+      email: "lg2@example.com",
+      displayName: "قائد الإمام علي",
+      role: "GROUP_LEADER",
+      status: "approved",
+      groupId: G2,
+      createdAt: ts,
+      updatedAt: ts,
+    });
+    await db.collection("users").doc(PENDING_UID).set({
+      uid: PENDING_UID,
+      email: "new@example.com",
+      displayName: "مستخدم جديد",
+      role: "UNASSIGNED",
+      status: "pending",
+      groupId: "",
+      createdAt: ts,
+      updatedAt: ts,
+    });
+    await db.collection("groups").doc(G1).set({
+      groupId: G1,
+      name: "فرقة لواء الحمد (المقر)",
+      shortName: "لواء الحمد",
+      headquarters: true,
+      orderIndex: 1,
+      createdAt: ts,
+      updatedAt: ts,
+    });
+    await db.collection("groups").doc(G2).set({
+      groupId: G2,
+      name: "فرقة الإمام علي ابن أبي طالب",
+      shortName: "الإمام علي",
+      headquarters: false,
+      orderIndex: 2,
+      createdAt: ts,
+      updatedAt: ts,
+    });
+  });
+}
+
+function scoutPayload(groupId, groupName, createdBy) {
+  const ts = pastDate();
+  return {
+    scoutCode: "MW-1001",
+    fullName: "علي حسين محمد",
+    birthDate: "2012-05-14",
+    phone: "07701234567",
+    guardianName: "حسين محمد",
+    guardianPhone: "07709998877",
+    joinDate: "2024-01-10",
+    groupId,
+    groupName,
+    scoutLevel: "SCOUT",
+    specialty: "الإسعافات الأولية",
+    notes: "ملاحظة اختبار",
+    status: "active",
+    previousGroups: [],
+    previousLevels: [],
+    transferDates: [],
+    createdBy,
+    createdByName: "قائد الفرقة",
+    version: 1,
+    createdAt: ts,
+    updatedAt: ts,
+  };
+}
+
+before(async () => {
+  const rules = fs.readFileSync("./firestore.rules", "utf8");
+  testEnv = await initializeTestEnvironment({
+    projectId: PROJECT_ID,
+    firestore: { rules, host: emulatorHost, port: emulatorPort },
+  });
+});
+
+after(async () => {
+  if (testEnv) await testEnv.cleanup();
+});
+
+beforeEach(async () => {
+  if (testEnv) {
+    await testEnv.clearFirestore();
+    await seedUsersAndGroups();
+  }
+});
+
+test("Unauthenticated users cannot read or write any collection", async () => {
+  const unauth = testEnv.unauthenticatedContext().firestore();
+  await assertFails(unauth.collection("groups").get());
+  await assertFails(unauth.collection("scouts").get());
+  await assertFails(unauth.collection("fundPayments").get());
+  await assertFails(unauth.collection("auditLogs").get());
+});
+
+test("New user must start pending/UNASSIGNED and cannot self-approve or spoof admin email", async () => {
+  const newDb = testEnv.authenticatedContext("fresh_uid", { email: "fresh@example.com", email_verified: true }).firestore();
+  const ts = pastDate();
+
+  // Valid pending registration
+  await assertSucceeds(newDb.collection("users").doc("fresh_uid").set({
+    uid: "fresh_uid",
+    email: "fresh@example.com",
+    displayName: "كشاف جديد",
+    role: "UNASSIGNED",
+    status: "pending",
+    groupId: "",
+    createdAt: ts,
+    updatedAt: ts,
+  }));
+
+  // Self-escalation blocked
+  await assertFails(newDb.collection("users").doc("fresh_uid").update({
+    status: "approved",
+    role: "GENERAL_SUPERVISOR",
+    updatedAt: ts,
+  }));
+
+  // Unverified spoof of admin email blocked
+  const spoofDb = testEnv.authenticatedContext("spoof_uid", { email: ADMIN_EMAIL, email_verified: false }).firestore();
+  await assertFails(spoofDb.collection("users").doc("spoof_uid").set({
+    uid: "spoof_uid",
+    email: ADMIN_EMAIL,
+    displayName: "محتال",
+    role: "GENERAL_SUPERVISOR",
+    status: "approved",
+    groupId: "",
+    createdAt: ts,
+    updatedAt: ts,
+  }));
+
+  // Pending user cannot read scouts, groups, or funds
+  const pendingDb = testEnv.authenticatedContext(PENDING_UID).firestore();
+  await assertFails(pendingDb.collection("scouts").where("groupId", "==", G1).get());
+  await assertFails(pendingDb.collection("groups").doc(G1).get());
+});
+
+test("Bootstrapped verified General Supervisor approves users and sees all groups", async () => {
+  const adminDb = testEnv.authenticatedContext(ADMIN_UID, { email: ADMIN_EMAIL, email_verified: true }).firestore();
+  const ts = pastDate();
+
+  await assertSucceeds(adminDb.collection("users").doc(PENDING_UID).update({
+    status: "approved",
+    role: "GROUP_ADMIN",
+    groupId: G2,
+    approvedBy: ADMIN_UID,
+    updatedAt: ts,
+  }));
+  await assertSucceeds(adminDb.collection("groups").get());
+  await assertSucceeds(adminDb.collection("scouts").get());
+
+  // Simulate pre-existing pending doc for jafarmahmd2022@gmail.com from before rule update
+  const secondAdminUid = "second_admin_2022";
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    await ctx.firestore().collection("users").doc(secondAdminUid).set({
+      uid: secondAdminUid,
+      email: "jafarmahmd2022@gmail.com",
+      displayName: "المشرف العام",
+      role: "UNASSIGNED",
+      status: "pending",
+      groupId: "",
+      createdAt: ts,
+      updatedAt: ts,
+    });
+  });
+  const secondAdminDb = testEnv.authenticatedContext(secondAdminUid, {
+    email: "jafarmahmd2022@gmail.com",
+    email_verified: true,
+  }).firestore();
+  await assertSucceeds(secondAdminDb.collection("users").doc(secondAdminUid).update({
+    status: "approved",
+    role: "GENERAL_SUPERVISOR",
+    groupId: "",
+    updatedAt: ts,
+  }));
+  await assertSucceeds(secondAdminDb.collection("groups").get());
+});
+
+test("Strict group isolation across G1 and G2 for Group Leader and Group Admin", async () => {
+  const lg1 = testEnv.authenticatedContext(LEADER_G1_UID).firestore();
+  const ag1 = testEnv.authenticatedContext(ADMIN_G1_UID).firestore();
+  const lg2 = testEnv.authenticatedContext(LEADER_G2_UID).firestore();
+  const cat = testEnv.authenticatedContext(CAT_UID).firestore();
+
+  // G1 leader adds scout in G1 -> succeeds
+  await assertSucceeds(lg1.collection("scouts").doc("s1").set(scoutPayload(G1, "فرقة لواء الحمد (المقر)", LEADER_G1_UID)));
+  // G1 leader tries to add scout in G2 -> fails
+  await assertFails(lg1.collection("scouts").doc("s2").set(scoutPayload(G2, "فرقة الإمام علي ابن أبي طالب", LEADER_G1_UID)));
+  // G1 admin cannot create scout -> fails
+  await assertFails(ag1.collection("scouts").doc("s3").set(scoutPayload(G1, "فرقة لواء الحمد (المقر)", ADMIN_G1_UID)));
+
+  // G1 admin & Category Leader can read G1 scout; G2 leader CANNOT read G1 scout
+  await assertSucceeds(ag1.collection("scouts").where("groupId", "==", G1).get());
+  await assertSucceeds(cat.collection("scouts").get());
+  await assertFails(lg2.collection("scouts").doc("s1").get());
+  await assertFails(lg2.collection("scouts").where("groupId", "==", G1).get());
+  // Unfiltered query by group leader must fail
+  await assertFails(lg1.collection("scouts").get());
+});
+
+test("Attendance recording works for Group Admin & Leader; isolated across groups", async () => {
+  const ag1 = testEnv.authenticatedContext(ADMIN_G1_UID).firestore();
+  const lg2 = testEnv.authenticatedContext(LEADER_G2_UID).firestore();
+  const ts = pastDate();
+
+  await assertSucceeds(ag1.collection("attendanceSessions").doc("sess1").set({
+    groupId: G1,
+    title: "الاجتماع الأسبوعي",
+    sessionDate: "2026-12-21",
+    sessionTime: "16:00",
+    location: "المقر",
+    notes: "",
+    presentCount: 1,
+    absentCount: 0,
+    excusedCount: 0,
+    recordedBy: ADMIN_G1_UID,
+    recordedByName: "إداري لواء الحمد",
+    createdAt: ts,
+    updatedAt: ts,
+  }));
+
+  await assertSucceeds(ag1.collection("attendanceRecords").doc("sess1_s1").set({
+    sessionId: "sess1",
+    groupId: G1,
+    scoutId: "s1",
+    scoutName: "علي حسين",
+    sessionDate: "2026-12-21",
+    status: "present",
+    notes: "",
+    recordedBy: ADMIN_G1_UID,
+    recordedByName: "إداري لواء الحمد",
+    createdAt: ts,
+    updatedAt: ts,
+  }));
+
+  await assertFails(lg2.collection("attendanceRecords").doc("sess1_s1").get());
+});
+
+test("Financial integrity: IQD bounds enforced, non-deletable, Group Admin blocked", async () => {
+  const lg1 = testEnv.authenticatedContext(LEADER_G1_UID).firestore();
+  const ag1 = testEnv.authenticatedContext(ADMIN_G1_UID).firestore();
+  const adminDb = testEnv.authenticatedContext(ADMIN_UID, { email: ADMIN_EMAIL, email_verified: true }).firestore();
+  const ts = pastDate();
+
+  const validPayment = {
+    groupId: G1,
+    scoutId: "s1",
+    scoutName: "علي حسين",
+    year: 2026,
+    month: 12,
+    week: 1,
+    amountIqd: 5000,
+    status: "paid",
+    paymentDate: "2026-12-21",
+    periodKey: `${G1}_s1_2026_12_1`,
+    notes: "دفعة الأسبوع الأول",
+    recordedBy: LEADER_G1_UID,
+    recordedByName: "قائد لواء الحمد",
+    createdAt: ts,
+    updatedAt: ts,
+  };
+
+  await assertSucceeds(lg1.collection("fundPayments").doc("pay1").set(validPayment));
+  // Amount below 1000 or above 30000 for paid -> fails
+  await assertFails(lg1.collection("fundPayments").doc("pay_low").set({ ...validPayment, amountIqd: 500 }));
+  await assertFails(lg1.collection("fundPayments").doc("pay_high").set({ ...validPayment, amountIqd: 50000 }));
+  // Group Admin blocked from fund read/write
+  await assertFails(ag1.collection("fundPayments").where("groupId", "==", G1).get());
+  await assertFails(ag1.collection("fundPayments").doc("pay2").set({ ...validPayment, recordedBy: ADMIN_G1_UID }));
+  // Nobody can delete financial records (even General Supervisor!)
+  await assertFails(adminDb.collection("fundPayments").doc("pay1").delete());
+
+  // Audit logs immutable
+  await assertSucceeds(lg1.collection("auditLogs").doc("log1").set({
+    groupId: G1,
+    groupName: "فرقة لواء الحمد (المقر)",
+    entityType: "fundPayment",
+    entityId: "pay1",
+    action: "CREATE",
+    actorId: LEADER_G1_UID,
+    actorName: "قائد لواء الحمد",
+    actorRole: "GROUP_LEADER",
+    beforeSummary: "",
+    afterSummary: "تسديد 5000 د.ع",
+    createdAt: ts,
+  }));
+  await assertFails(lg1.collection("auditLogs").doc("log1").update({ action: "TAMPER" }));
+  await assertFails(adminDb.collection("auditLogs").doc("log1").delete());
+  await assertFails(ag1.collection("auditLogs").where("groupId", "==", G1).get());
+});
+
+test("Rejects future timestamps and @DocumentId 'id' field poisoning", async () => {
+  const lg1 = testEnv.authenticatedContext(LEADER_G1_UID).firestore();
+  const badTs = scoutPayload(G1, "فرقة لواء الحمد (المقر)", LEADER_G1_UID);
+  badTs.createdAt = futureDate();
+  badTs.updatedAt = futureDate();
+  await assertFails(lg1.collection("scouts").doc("bad_ts").set(badTs));
+
+  const badId = { ...scoutPayload(G1, "فرقة لواء الحمد (المقر)", LEADER_G1_UID), id: "bad_id" };
+  await assertFails(lg1.collection("scouts").doc("bad_id").set(badId));
+});
+
+test("Pre-authorized emails: supervisor CRUD, verified auto-approval, anti-spoofing, and suspension safety", async () => {
+  const adminDb = testEnv.authenticatedContext(ADMIN_UID, { email: ADMIN_EMAIL, email_verified: true }).firestore();
+  const lg1 = testEnv.authenticatedContext(LEADER_G1_UID).firestore();
+  const ts = pastDate();
+
+  const authEmail = "authorized.leader@example.com";
+  const authDoc = {
+    email: authEmail,
+    displayName: "قائد مرخّص",
+    role: "GROUP_LEADER",
+    groupId: G2,
+    notes: "تمت إضافته مسبقاً",
+    addedBy: ADMIN_UID,
+    createdAt: ts,
+    updatedAt: ts,
+  };
+
+  // Non-supervisor cannot write or list authorizedEmails
+  await assertFails(lg1.collection("authorizedEmails").doc(authEmail).set(authDoc));
+  await assertFails(lg1.collection("authorizedEmails").get());
+
+  // Supervisor cannot create GROUP_LEADER without groupId or invalid email
+  await assertFails(adminDb.collection("authorizedEmails").doc(authEmail).set({ ...authDoc, groupId: "" }));
+  await assertFails(adminDb.collection("authorizedEmails").doc("bad-email").set({ ...authDoc, email: "bad-email" }));
+
+  // Supervisor creates valid pre-authorized email
+  await assertSucceeds(adminDb.collection("authorizedEmails").doc(authEmail).set(authDoc));
+  await assertSucceeds(adminDb.collection("authorizedEmails").get());
+
+  // Pre-authorized user with verified email can read ONLY their own entry
+  const newUid = "preauth_new_uid";
+  const newDb = testEnv.authenticatedContext(newUid, {
+    email: "Authorized.Leader@Example.com",
+    email_verified: true,
+  }).firestore();
+  await assertSucceeds(newDb.collection("authorizedEmails").doc(authEmail).get());
+  await assertFails(newDb.collection("authorizedEmails").doc("other@example.com").get());
+  await assertFails(newDb.collection("authorizedEmails").get());
+
+  // Cannot spoof higher role or wrong groupId
+  await assertFails(newDb.collection("users").doc(newUid).set({
+    uid: newUid,
+    email: "Authorized.Leader@Example.com",
+    displayName: "قائد مرخّص",
+    role: "GENERAL_SUPERVISOR",
+    status: "approved",
+    groupId: "",
+    approvedBy: ADMIN_UID,
+    createdAt: ts,
+    updatedAt: ts,
+  }));
+  await assertFails(newDb.collection("users").doc(newUid).set({
+    uid: newUid,
+    email: "Authorized.Leader@Example.com",
+    displayName: "قائد مرخّص",
+    role: "GROUP_LEADER",
+    status: "approved",
+    groupId: G1,
+    approvedBy: ADMIN_UID,
+    createdAt: ts,
+    updatedAt: ts,
+  }));
+
+  // Unverified email cannot use pre-authorized allowlist
+  const unverifiedUid = "preauth_unverified_uid";
+  const unverifiedDb = testEnv.authenticatedContext(unverifiedUid, {
+    email: authEmail,
+    email_verified: false,
+  }).firestore();
+  await assertFails(unverifiedDb.collection("users").doc(unverifiedUid).set({
+    uid: unverifiedUid,
+    email: authEmail,
+    displayName: "غير موثق",
+    role: "GROUP_LEADER",
+    status: "approved",
+    groupId: G2,
+    approvedBy: ADMIN_UID,
+    createdAt: ts,
+    updatedAt: ts,
+  }));
+
+  // Valid verified pre-authorized user creates approved profile directly & reads G2
+  await assertSucceeds(newDb.collection("users").doc(newUid).set({
+    uid: newUid,
+    email: "Authorized.Leader@Example.com",
+    displayName: "قائد مرخّص",
+    role: "GROUP_LEADER",
+    status: "approved",
+    groupId: G2,
+    approvedBy: ADMIN_UID,
+    createdAt: ts,
+    updatedAt: ts,
+  }));
+  await assertSucceeds(newDb.collection("groups").doc(G2).get());
+  await assertFails(newDb.collection("groups").doc(G1).get());
+
+  // Existing pending user upgrades automatically; suspended user stays blocked
+  const pendingPreauthEmail = "pending.upgraded@example.com";
+  await assertSucceeds(adminDb.collection("authorizedEmails").doc(pendingPreauthEmail).set({
+    ...authDoc,
+    email: pendingPreauthEmail,
+    role: "GROUP_ADMIN",
+    groupId: G1,
+  }));
+  const pendingUpgradeUid = "pending_upgrade_uid";
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    await ctx.firestore().collection("users").doc(pendingUpgradeUid).set({
+      uid: pendingUpgradeUid,
+      email: pendingPreauthEmail,
+      displayName: "مستخدم منتظر",
+      role: "UNASSIGNED",
+      status: "pending",
+      groupId: "",
+      createdAt: ts,
+      updatedAt: ts,
+    });
+  });
+  const pendingUpgradeDb = testEnv.authenticatedContext(pendingUpgradeUid, {
+    email: pendingPreauthEmail,
+    email_verified: true,
+  }).firestore();
+  await assertSucceeds(pendingUpgradeDb.collection("users").doc(pendingUpgradeUid).update({
+    role: "GROUP_ADMIN",
+    status: "approved",
+    groupId: G1,
+    approvedBy: ADMIN_UID,
+    updatedAt: ts,
+  }));
+
+  // Suspended user CANNOT bypass ban even if email is still in authorizedEmails
+  const suspendedEmail = "suspended.user@example.com";
+  await assertSucceeds(adminDb.collection("authorizedEmails").doc(suspendedEmail).set({
+    ...authDoc,
+    email: suspendedEmail,
+    role: "GROUP_ADMIN",
+    groupId: G1,
+  }));
+  const suspendedUid = "suspended_preauth_uid";
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    await ctx.firestore().collection("users").doc(suspendedUid).set({
+      uid: suspendedUid,
+      email: suspendedEmail,
+      displayName: "معلق",
+      role: "GROUP_ADMIN",
+      status: "suspended",
+      groupId: G1,
+      createdAt: ts,
+      updatedAt: ts,
+    });
+  });
+  const suspendedDb = testEnv.authenticatedContext(suspendedUid, {
+    email: suspendedEmail,
+    email_verified: true,
+  }).firestore();
+  await assertFails(suspendedDb.collection("users").doc(suspendedUid).update({
+    role: "GROUP_ADMIN",
+    status: "approved",
+    groupId: G1,
+    approvedBy: ADMIN_UID,
+    updatedAt: ts,
+  }));
+
+  // Supervisor can delete authorized email; non-supervisor cannot
+  await assertFails(lg1.collection("authorizedEmails").doc(authEmail).delete());
+  await assertSucceeds(adminDb.collection("authorizedEmails").doc(authEmail).delete());
+});
+

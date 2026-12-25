@@ -1,0 +1,328 @@
+{
+  "entities": {
+    "UserAccount": {
+      "title": "UserAccount",
+      "description": "Authenticated leader or administrator account with approval status, role, and assigned scout group.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "description": "Firebase Auth UID" },
+        "email": { "type": "string", "description": "Verified email address" },
+        "displayName": { "type": "string", "description": "User full name" },
+        "phone": { "type": "string", "description": "Optional phone number" },
+        "photoUrl": { "type": "string", "description": "Optional avatar URL" },
+        "role": { "type": "string", "enum": ["UNASSIGNED", "GENERAL_SUPERVISOR", "CATEGORY_LEADER", "GROUP_LEADER", "GROUP_ADMIN"] },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected", "suspended"] },
+        "groupId": { "type": "string", "description": "Assigned scout group ID or empty string" },
+        "approvedBy": { "type": "string", "description": "UID of supervisor who approved or changed status" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp" }
+      },
+      "required": ["uid", "email", "displayName", "role", "status", "groupId", "createdAt", "updatedAt"]
+    },
+    "ScoutGroup": {
+      "title": "ScoutGroup",
+      "description": "One of the five official Mawuood Islamic Scouts groups.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string" },
+        "shortName": { "type": "string" },
+        "description": { "type": "string" },
+        "headquarters": { "type": "boolean" },
+        "meetingDay": { "type": "string" },
+        "leaderName": { "type": "string" },
+        "orderIndex": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "shortName", "headquarters", "orderIndex", "createdAt", "updatedAt"]
+    },
+    "Scout": {
+      "title": "Scout",
+      "description": "Individual scout member record isolated by groupId with transfer history and archival support.",
+      "type": "object",
+      "properties": {
+        "scoutCode": { "type": "string" },
+        "fullName": { "type": "string" },
+        "birthDate": { "type": "string" },
+        "phone": { "type": "string" },
+        "guardianName": { "type": "string" },
+        "guardianPhone": { "type": "string" },
+        "joinDate": { "type": "string" },
+        "groupId": { "type": "string" },
+        "groupName": { "type": "string" },
+        "scoutLevel": { "type": "string", "enum": ["SCOUT"] },
+        "specialty": { "type": "string" },
+        "notes": { "type": "string" },
+        "photoUrl": { "type": "string" },
+        "status": { "type": "string", "enum": ["active", "archived"] },
+        "previousGroups": { "type": "array" },
+        "previousLevels": { "type": "array" },
+        "transferDates": { "type": "array" },
+        "createdBy": { "type": "string" },
+        "createdByName": { "type": "string" },
+        "version": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["scoutCode", "fullName", "birthDate", "joinDate", "groupId", "groupName", "scoutLevel", "status", "createdBy", "createdByName", "version", "createdAt", "updatedAt"]
+    },
+    "AttendanceSession": {
+      "title": "AttendanceSession",
+      "description": "Meeting or gathering session for attendance tracking in a specific group.",
+      "type": "object",
+      "properties": {
+        "groupId": { "type": "string" },
+        "title": { "type": "string" },
+        "sessionDate": { "type": "string" },
+        "sessionTime": { "type": "string" },
+        "location": { "type": "string" },
+        "notes": { "type": "string" },
+        "presentCount": { "type": "integer" },
+        "absentCount": { "type": "integer" },
+        "excusedCount": { "type": "integer" },
+        "recordedBy": { "type": "string" },
+        "recordedByName": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["groupId", "title", "sessionDate", "sessionTime", "recordedBy", "recordedByName", "presentCount", "absentCount", "excusedCount", "createdAt", "updatedAt"]
+    },
+    "AttendanceRecord": {
+      "title": "AttendanceRecord",
+      "description": "Individual scout attendance entry keyed deterministically by sessionId_scoutId.",
+      "type": "object",
+      "properties": {
+        "sessionId": { "type": "string" },
+        "groupId": { "type": "string" },
+        "scoutId": { "type": "string" },
+        "scoutName": { "type": "string" },
+        "sessionDate": { "type": "string" },
+        "status": { "type": "string", "enum": ["present", "absent", "excused"] },
+        "notes": { "type": "string" },
+        "recordedBy": { "type": "string" },
+        "recordedByName": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["sessionId", "groupId", "scoutId", "scoutName", "sessionDate", "status", "recordedBy", "recordedByName", "createdAt", "updatedAt"]
+    },
+    "ScoutActivity": {
+      "title": "ScoutActivity",
+      "description": "Scout group activity with checkbox-selected participants.",
+      "type": "object",
+      "properties": {
+        "groupId": { "type": "string" },
+        "activityType": { "type": "string" },
+        "title": { "type": "string" },
+        "location": { "type": "string" },
+        "activityDate": { "type": "string" },
+        "startTime": { "type": "string" },
+        "endTime": { "type": "string" },
+        "description": { "type": "string" },
+        "notes": { "type": "string" },
+        "participantIds": { "type": "array" },
+        "participantNames": { "type": "array" },
+        "photoUrls": { "type": "array" },
+        "status": { "type": "string", "enum": ["active", "archived"] },
+        "createdBy": { "type": "string" },
+        "createdByName": { "type": "string" },
+        "version": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["groupId", "activityType", "title", "location", "activityDate", "startTime", "endTime", "status", "createdBy", "createdByName", "version", "createdAt", "updatedAt"]
+    },
+    "FundPayment": {
+      "title": "FundPayment",
+      "description": "Non-deletable group fund subscription record in Iraqi Dinars (IQD).",
+      "type": "object",
+      "properties": {
+        "groupId": { "type": "string" },
+        "scoutId": { "type": "string" },
+        "scoutName": { "type": "string" },
+        "year": { "type": "integer" },
+        "month": { "type": "integer" },
+        "week": { "type": "integer" },
+        "amountIqd": { "type": "integer" },
+        "status": { "type": "string", "enum": ["paid", "unpaid", "partial", "exempt"] },
+        "paymentDate": { "type": "string" },
+        "periodKey": { "type": "string" },
+        "correctionOfId": { "type": "string" },
+        "notes": { "type": "string" },
+        "recordedBy": { "type": "string" },
+        "recordedByName": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["groupId", "scoutId", "scoutName", "year", "month", "week", "amountIqd", "status", "paymentDate", "periodKey", "recordedBy", "recordedByName", "createdAt", "updatedAt"]
+    },
+    "FundExpense": {
+      "title": "FundExpense",
+      "description": "Non-deletable group fund expense or withdrawal record in IQD.",
+      "type": "object",
+      "properties": {
+        "groupId": { "type": "string" },
+        "reason": { "type": "string" },
+        "amountIqd": { "type": "integer" },
+        "expenseDate": { "type": "string" },
+        "responsibleName": { "type": "string" },
+        "receiptUrl": { "type": "string" },
+        "correctionOfId": { "type": "string" },
+        "notes": { "type": "string" },
+        "recordedBy": { "type": "string" },
+        "recordedByName": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["groupId", "reason", "amountIqd", "expenseDate", "responsibleName", "recordedBy", "recordedByName", "createdAt", "updatedAt"]
+    },
+    "MonthlyReport": {
+      "title": "MonthlyReport",
+      "description": "Periodic snapshot report for a group (monthly, semi-annual, annual).",
+      "type": "object",
+      "properties": {
+        "groupId": { "type": "string" },
+        "groupName": { "type": "string" },
+        "periodType": { "type": "string", "enum": ["monthly", "semi_annual", "annual"] },
+        "year": { "type": "integer" },
+        "month": { "type": "integer" },
+        "half": { "type": "integer" },
+        "totalScouts": { "type": "integer" },
+        "activeScouts": { "type": "integer" },
+        "archivedScouts": { "type": "integer" },
+        "totalMeetings": { "type": "integer" },
+        "attendanceRate": { "type": "number" },
+        "totalActivities": { "type": "integer" },
+        "totalIncomeIqd": { "type": "integer" },
+        "totalExpenseIqd": { "type": "integer" },
+        "balanceIqd": { "type": "integer" },
+        "paidCount": { "type": "integer" },
+        "unpaidCount": { "type": "integer" },
+        "generatedBy": { "type": "string" },
+        "generatedByName": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["groupId", "groupName", "periodType", "year", "month", "half", "totalScouts", "activeScouts", "archivedScouts", "totalMeetings", "attendanceRate", "totalActivities", "totalIncomeIqd", "totalExpenseIqd", "balanceIqd", "paidCount", "unpaidCount", "generatedBy", "generatedByName", "createdAt"]
+    },
+    "AppNotification": {
+      "title": "AppNotification",
+      "description": "In-app real-time notification scoped to groupId or all.",
+      "type": "object",
+      "properties": {
+        "groupId": { "type": "string" },
+        "title": { "type": "string" },
+        "body": { "type": "string" },
+        "type": { "type": "string" },
+        "targetRoles": { "type": "array" },
+        "createdBy": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["groupId", "title", "body", "type", "createdBy", "createdAt"]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Immutable administrative audit log recording every mutation.",
+      "type": "object",
+      "properties": {
+        "groupId": { "type": "string" },
+        "groupName": { "type": "string" },
+        "entityType": { "type": "string" },
+        "entityId": { "type": "string" },
+        "action": { "type": "string" },
+        "actorId": { "type": "string" },
+        "actorName": { "type": "string" },
+        "actorRole": { "type": "string" },
+        "beforeSummary": { "type": "string" },
+        "afterSummary": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["groupId", "groupName", "entityType", "entityId", "action", "actorId", "actorName", "actorRole", "beforeSummary", "afterSummary", "createdAt"]
+    },
+    "AppSettings": {
+      "title": "AppSettings",
+      "description": "Central organization configuration settings.",
+      "type": "object",
+      "properties": {
+        "orgName": { "type": "string" },
+        "motto": { "type": "string" },
+        "defaultMonthlyFeeIqd": { "type": "integer" },
+        "minFeeIqd": { "type": "integer" },
+        "maxFeeIqd": { "type": "integer" },
+        "activeYear": { "type": "integer" },
+        "githubRepo": { "type": "string", "description": "Optional GitHub repository (owner/repo) for release update checks" },
+        "updatedBy": { "type": "string" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["orgName", "motto", "defaultMonthlyFeeIqd", "minFeeIqd", "maxFeeIqd", "activeYear", "updatedBy", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserAccount" },
+      "description": "User accounts with pending/approved/rejected/suspended workflow and RBAC roles."
+    },
+    "/groups/{groupId}": {
+      "schema": { "$ref": "#/entities/ScoutGroup" },
+      "description": "Five scout groups isolated from one another."
+    },
+    "/scouts/{scoutId}": {
+      "schema": { "$ref": "#/entities/Scout" },
+      "description": "Scout profiles scoped by groupId with archive and transfer history."
+    },
+    "/attendanceSessions/{sessionId}": {
+      "schema": { "$ref": "#/entities/AttendanceSession" },
+      "description": "Group meetings and attendance sessions."
+    },
+    "/attendanceRecords/{recordId}": {
+      "schema": { "$ref": "#/entities/AttendanceRecord" },
+      "description": "Individual attendance records preventing duplicates per session."
+    },
+    "/activities/{activityId}": {
+      "schema": { "$ref": "#/entities/ScoutActivity" },
+      "description": "Scout activities with checkbox-selected participants."
+    },
+    "/fundPayments/{paymentId}": {
+      "schema": { "$ref": "#/entities/FundPayment" },
+      "description": "Non-deletable IQD subscription payments per group."
+    },
+    "/fundExpenses/{expenseId}": {
+      "schema": { "$ref": "#/entities/FundExpense" },
+      "description": "Non-deletable IQD expenses and withdrawals per group."
+    },
+    "/monthlyReports/{reportId}": {
+      "schema": { "$ref": "#/entities/MonthlyReport" },
+      "description": "Generated monthly, semi-annual, and annual reports."
+    },
+    "/notifications/{notificationId}": {
+      "schema": { "$ref": "#/entities/AppNotification" },
+      "description": "In-app notifications scoped by groupId or all."
+    },
+    "/auditLogs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLog" },
+      "description": "Immutable central audit logs."
+    },
+    "/settings/{settingId}": {
+      "schema": { "$ref": "#/entities/AppSettings" },
+      "description": "Organization settings managed by the general supervisor."
+    },
+    "/authorizedEmails/{emailKey}": {
+      "schema": {
+        "title": "AuthorizedEmail",
+        "description": "Pre-authorized email addresses with assigned role and group managed by the general supervisor.",
+        "type": "object",
+        "properties": {
+          "email": { "type": "string" },
+          "displayName": { "type": "string" },
+          "role": { "type": "string", "enum": ["GENERAL_SUPERVISOR", "CATEGORY_LEADER", "GROUP_LEADER", "GROUP_ADMIN"] },
+          "groupId": { "type": "string" },
+          "notes": { "type": "string" },
+          "addedBy": { "type": "string" },
+          "createdAt": { "type": "string", "format": "date-time" },
+          "updatedAt": { "type": "string", "format": "date-time" }
+        },
+        "required": ["email", "role", "groupId", "addedBy", "createdAt", "updatedAt"]
+      },
+      "description": "Pre-authorized emails allowed to enter directly with verified Google email sign-in."
+    }
+  }
+}
