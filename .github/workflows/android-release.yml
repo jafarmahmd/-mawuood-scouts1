@@ -73,7 +73,22 @@ jobs:
           chmod +x gradlew
 
       - name: Build Debug APK
-        run: ./gradlew :app:assembleDebug
+        run: |
+          TAG_NAME="${GITHUB_REF_NAME:-}"
+          CLEAN_VERSION="${TAG_NAME#v}"
+          if echo "$CLEAN_VERSION" | grep -Eq '^[0-9]+(\.[0-9]+){0,2}$'; then
+            IFS='.' read -r MAJOR MINOR PATCH <<< "$CLEAN_VERSION"
+            MAJOR=${MAJOR:-1}
+            MINOR=${MINOR:-0}
+            PATCH=${PATCH:-0}
+            VERSION_NAME="$CLEAN_VERSION"
+            VERSION_CODE=$(( (10#$MAJOR) * 10000 + (10#$MINOR) * 100 + (10#$PATCH) ))
+          else
+            VERSION_NAME="1.0.${GITHUB_RUN_NUMBER:-1}"
+            VERSION_CODE=$((10000 + ${GITHUB_RUN_NUMBER:-1}))
+          fi
+          echo "Building APK versionName=$VERSION_NAME versionCode=$VERSION_CODE"
+          ./gradlew :app:assembleDebug -PappVersionName="$VERSION_NAME" -PappVersionCode="$VERSION_CODE"
 
       - name: Create GitHub Release with APK
         uses: softprops/action-gh-release@v2

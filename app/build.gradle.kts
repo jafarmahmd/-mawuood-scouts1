@@ -16,8 +16,10 @@ android {
     applicationId = "com.aistudio.mawuoodscouts.kmtvrq"
     minSdk = 24
     targetSdk = 37
-    versionCode = 1
-    versionName = "1.0"
+    val ciVersionName = (project.findProperty("appVersionName") as String?)?.trim()?.takeIf { it.isNotBlank() }
+    val ciVersionCode = (project.findProperty("appVersionCode") as String?)?.trim()?.toIntOrNull()?.takeIf { it > 0 }
+    versionCode = ciVersionCode ?: 3
+    versionName = ciVersionName ?: "1.0.3"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }

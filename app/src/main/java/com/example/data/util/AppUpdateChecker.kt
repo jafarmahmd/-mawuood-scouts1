@@ -93,7 +93,7 @@ object AppUpdateChecker {
                     AppUpdateInfo(
                         latestVersion = tag,
                         currentVersion = currentVersionName,
-                        releaseNotes = notes.ifBlank { "يتوفر إصدار جديد من التطبيق عبر GitHub." }.take(600),
+                        releaseNotes = formatReleaseNotes(notes),
                         releaseUrl = downloadUrl
                     )
                 )
@@ -121,6 +121,32 @@ object AppUpdateChecker {
             if (r != c) return r.compareTo(c)
         }
         return 0
+    }
+
+    fun formatReleaseNotes(raw: String): String {
+        val cleanedLines = raw
+            .lines()
+            .map { it.trim() }
+            .filter { line ->
+                line.isNotEmpty() &&
+                    !line.contains("Full Changelog", ignoreCase = true) &&
+                    !line.startsWith("<!--")
+            }
+            .map { line ->
+                line.replace(Regex("^#+\\s*"), "")
+                    .replace("**", "")
+                    .replace("__", "")
+                    .replace("`", "")
+                    .replace(Regex("^[-*]\\s+"), "• ")
+                    .trim()
+            }
+            .filter { it.isNotEmpty() }
+
+        return if (cleanedLines.isEmpty()) {
+            "يتوفر إصدار جديد يتضمن تحسينات وإصلاحات للتطبيق."
+        } else {
+            cleanedLines.joinToString("\n").take(600)
+        }
     }
 
     fun openUpdateUrl(context: Context, url: String): Boolean {
