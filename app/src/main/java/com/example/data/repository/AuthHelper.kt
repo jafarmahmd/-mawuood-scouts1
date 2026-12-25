@@ -137,6 +137,32 @@ private suspend fun completeGoogleCredentialSignIn(
     onAuthSuccess()
 }
 
+private fun isSignatureOrConfigError(message: String?): Boolean {
+    val msg = message?.lowercase(java.util.Locale.ROOT).orEmpty()
+    return msg.contains("developer_error") ||
+        msg.contains("reauth failed") ||
+        msg.contains("28444") ||
+        msg.contains("10:") ||
+        msg.contains("sha") ||
+        msg.contains("unregistered") ||
+        msg.contains("caller is not allowed") ||
+        msg.contains("client_id")
+}
+
+private fun friendlyAuthError(e: Exception): String {
+    val raw = e.localizedMessage.orEmpty()
+    return when {
+        isSignatureOrConfigError(raw) ->
+            "تعذّر تسجيل الدخول عبر Google بسبب عدم تطابق بصمة توقيع التطبيق (SHA-1) مع إعدادات Firebase. استخدم النسخة الموقّعة من AI Studio أو أضف بصمة SHA-1 في Firebase Console."
+        raw.contains("network", ignoreCase = true) ->
+            "تعذّر الاتصال بخدمات Google. تحقق من اتصال الإنترنت وحاول مرة أخرى."
+        raw.isNotBlank() ->
+            "فشل تسجيل الدخول بحساب Google: $raw"
+        else ->
+            "فشل تسجيل الدخول بحساب Google"
+    }
+}
+
 fun onGoogleSignInClicked(
     context: Context,
     credentialManager: CredentialManager,
@@ -177,7 +203,11 @@ fun onGoogleSignInClicked(
                 }
             } catch (e: GetCredentialCancellationException) {
                 Log.w("Auth", "Google One Tap sheet cancelled or dismissed: ${e.message}", e)
-                onAuthCancelled()
+                if (isSignatureOrConfigError(e.message)) {
+                    onAuthError(friendlyAuthError(e))
+                } else {
+                    onAuthCancelled()
+                }
                 return@launch
             } catch (e: CancellationException) {
                 throw e
@@ -200,12 +230,16 @@ fun onGoogleSignInClicked(
             }
         } catch (e: GetCredentialCancellationException) {
             Log.w("Auth", "Google Sign-In flow cancelled or dismissed: ${e.message}", e)
-            onAuthCancelled()
+            if (isSignatureOrConfigError(e.message)) {
+                onAuthError(friendlyAuthError(e))
+            } else {
+                onAuthCancelled()
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             Log.e("Auth", "Google Sign-In failed", e)
-            onAuthError(e.localizedMessage ?: "فشل تسجيل الدخول بحساب Google")
+            onAuthError(friendlyAuthError(e))
         }
     }
 }
