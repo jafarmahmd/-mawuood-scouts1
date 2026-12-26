@@ -87,7 +87,9 @@ import com.example.data.model.Scout
 import com.example.data.model.ScoutActivity
 import com.example.data.model.ScoutBadge
 import com.example.data.model.ScoutEvaluation
+import com.example.data.model.ScoutExperience
 import com.example.data.model.ScoutLevel
+import com.example.data.model.ScoutResponsibility
 import com.example.data.model.UserAccount
 import com.example.data.util.ExportUtils
 import com.example.data.util.FormatUtils
@@ -101,6 +103,7 @@ import com.example.ui.theme.StatusExcused
 import com.example.ui.theme.StatusPending
 import com.example.ui.theme.StatusPresent
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ScoutsScreen(
     user: UserAccount,
@@ -122,6 +125,7 @@ fun ScoutsScreen(
     val context = LocalContext.current
     var searchQuery by remember { mutableStateOf("") }
     var showArchived by remember { mutableStateOf(false) }
+    var experienceFilter by remember { mutableStateOf<ScoutExperience?>(null) }
     var showEditor by remember { mutableStateOf(false) }
     var editingScout by remember { mutableStateOf<Scout?>(null) }
     var viewingScout by remember { mutableStateOf<Scout?>(null) }
@@ -129,13 +133,16 @@ fun ScoutsScreen(
     var deletingScout by remember { mutableStateOf<Scout?>(null) }
     var addingCareerForScout by remember { mutableStateOf<Scout?>(null) }
 
-    val filtered = remember(scouts, searchQuery, showArchived) {
+    val filtered = remember(scouts, searchQuery, showArchived, experienceFilter) {
         scouts.filter { s ->
             (if (showArchived) s.archived else !s.archived) &&
+                (experienceFilter == null || s.parsedExperience == experienceFilter) &&
                 (searchQuery.isBlank() ||
                     s.fullName.contains(searchQuery, ignoreCase = true) ||
                     s.scoutCode.contains(searchQuery, ignoreCase = true) ||
-                    s.specialty.contains(searchQuery, ignoreCase = true))
+                    s.specialty.contains(searchQuery, ignoreCase = true) ||
+                    s.parsedResponsibility.arabicLabel.contains(searchQuery, ignoreCase = true) ||
+                    s.parsedExperience.arabicLabel.contains(searchQuery, ignoreCase = true))
         }
     }
 
@@ -197,6 +204,22 @@ fun ScoutsScreen(
                         label = { Text("الأرشيف (${scouts.count { it.archived }})") }
                     )
                 }
+                item {
+                    FilterChip(
+                        selected = experienceFilter == ScoutExperience.NEW,
+                        onClick = { experienceFilter = if (experienceFilter == ScoutExperience.NEW) null else ScoutExperience.NEW },
+                        label = { Text("جديد") },
+                        modifier = Modifier.testTag("filter_experience_new")
+                    )
+                }
+                item {
+                    FilterChip(
+                        selected = experienceFilter == ScoutExperience.EXPERIENCED,
+                        onClick = { experienceFilter = if (experienceFilter == ScoutExperience.EXPERIENCED) null else ScoutExperience.EXPERIENCED },
+                        label = { Text("متمرس") },
+                        modifier = Modifier.testTag("filter_experience_experienced")
+                    )
+                }
             }
             Spacer(Modifier.height(10.dp))
 
@@ -246,11 +269,24 @@ fun ScoutsScreen(
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                     Spacer(Modifier.height(4.dp))
-                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
                                         StatusPill(
                                             text = if (scout.archived) "مؤرشف" else "نشط",
                                             color = if (scout.archived) StatusExcused else StatusPresent
                                         )
+                                        StatusPill(
+                                            text = scout.parsedExperience.arabicLabel,
+                                            color = if (scout.parsedExperience == ScoutExperience.EXPERIENCED) ScoutGreenPrimary else ScoutGold
+                                        )
+                                        if (scout.parsedResponsibility != ScoutResponsibility.NONE) {
+                                            StatusPill(
+                                                text = scout.parsedResponsibility.arabicLabel,
+                                                color = StatusPending
+                                            )
+                                        }
                                         if (rate != null) {
                                             StatusPill(text = "حضور $rate%", color = ScoutGreenPrimary)
                                         }
@@ -447,6 +483,9 @@ private fun ScoutEditorDialog(
     var groupId by remember { mutableStateOf(initial?.groupId ?: defaultGroupId) }
     val scoutLevel = ScoutLevel.SCOUT
     var specialty by remember { mutableStateOf(initial?.specialty ?: "") }
+    var responsibility by remember { mutableStateOf(initial?.parsedResponsibility ?: ScoutResponsibility.NONE) }
+    var experience by remember { mutableStateOf(initial?.parsedExperience ?: ScoutExperience.NEW) }
+    var responsibilityExpanded by remember { mutableStateOf(false) }
     var notes by remember { mutableStateOf(initial?.notes ?: "") }
     var photoUrl by remember { mutableStateOf(initial?.photoUrl ?: "") }
     var groupExpanded by remember { mutableStateOf(false) }
@@ -553,6 +592,49 @@ private fun ScoutEditorDialog(
                     label = { Text("المستوى الكشفي") },
                     modifier = Modifier.fillMaxWidth()
                 )
+                ExposedDropdownMenuBox(
+                    expanded = responsibilityExpanded,
+                    onExpandedChange = { responsibilityExpanded = !responsibilityExpanded }
+                ) {
+                    OutlinedTextField(
+                        value = responsibility.arabicLabel,
+                        onValueChange = {},
+                        readOnly = true,
+                        label = { Text("المسؤولية داخل الفرقة") },
+                        trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = responsibilityExpanded) },
+                        modifier = Modifier
+                            .menuAnchor()
+                            .fillMaxWidth()
+                            .testTag("scout_responsibility_dropdown")
+                    )
+                    ExposedDropdownMenu(
+                        expanded = responsibilityExpanded,
+                        onDismissRequest = { responsibilityExpanded = false }
+                    ) {
+                        ScoutResponsibility.entries.forEach { role ->
+                            DropdownMenuItem(
+                                text = { Text(role.arabicLabel) },
+                                onClick = {
+                                    responsibility = role
+                                    responsibilityExpanded = false
+                                }
+                            )
+                        }
+                    }
+                }
+                Text("حالة الفرد:", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    ScoutExperience.entries.forEach { exp ->
+                        FilterChip(
+                            selected = experience == exp,
+                            onClick = { experience = exp },
+                            label = { Text(exp.arabicLabel) },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("scout_experience_${exp.raw}")
+                        )
+                    }
+                }
                 OutlinedTextField(
                     value = specialty,
                     onValueChange = { specialty = it },
@@ -593,6 +675,8 @@ private fun ScoutEditorDialog(
                             joinDate = joinDate.trim().ifBlank { FormatUtils.todayIso() },
                             groupId = groupId,
                             scoutLevel = scoutLevel.name,
+                            responsibility = responsibility.raw,
+                            experienceLevel = experience.raw,
                             specialty = specialty.trim(),
                             notes = notes.trim(),
                             photoUrl = photoUrl
@@ -658,7 +742,10 @@ private fun ScoutProfileDialog(
                 modifier = Modifier.verticalScroll(rememberScrollState())
             ) {
                 Text("العمر: $age سنة   |   الميلاد: ${scout.birthDate}", style = MaterialTheme.typography.bodyMedium)
-                Text("تاريخ الانضمام: ${scout.joinDate}   |   الفئة: كشاف", style = MaterialTheme.typography.bodyMedium)
+                Text("تاريخ الانضمام: ${scout.joinDate}   |   حالة الفرد: ${scout.parsedExperience.arabicLabel}", style = MaterialTheme.typography.bodyMedium)
+                if (scout.parsedResponsibility != ScoutResponsibility.NONE) {
+                    Text("المسؤولية: ${scout.parsedResponsibility.arabicLabel}", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+                }
                 if (scout.phone.isNotBlank()) Text("الهاتف: ${scout.phone}", style = MaterialTheme.typography.bodyMedium)
                 if (scout.guardianName.isNotBlank()) Text("ولي الأمر: ${scout.guardianName} (${scout.guardianPhone})", style = MaterialTheme.typography.bodyMedium)
                 if (scout.specialty.isNotBlank()) Text("التخصص: ${scout.specialty}", style = MaterialTheme.typography.bodyMedium)

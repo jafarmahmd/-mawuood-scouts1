@@ -1,17 +1,15 @@
 package com.example.ui.screens
 
-import android.content.Intent
-import android.net.Uri
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.PickVisualMediaRequest
-import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -22,61 +20,47 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.AddAPhoto
-import androidx.compose.material.icons.rounded.Archive
-import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.CalendarMonth
+import androidx.compose.material.icons.rounded.Checklist
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.EventAvailable
-import androidx.compose.material.icons.rounded.LocationOn
-import androidx.compose.material.icons.rounded.OpenInNew
-import androidx.compose.material.icons.rounded.People
 import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.ExposedDropdownMenuBox
-import androidx.compose.material3.ExposedDropdownMenuDefaults
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FloatingActionButton
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
-import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.example.data.model.ActivityEvaluation
 import com.example.data.model.ActivityPhase
 import com.example.data.model.AttendanceRecord
-import com.example.data.model.AttendanceStatus
-import com.example.data.model.SCOUT_ACTIVITY_TYPES
-import com.example.data.model.SafeUrlUtils
 import com.example.data.model.Scout
 import com.example.data.model.ScoutActivity
 import com.example.data.model.UserAccount
@@ -86,13 +70,27 @@ import com.example.data.util.ExportUtils
 import com.example.data.util.FormatUtils
 import com.example.data.util.PdfExportUtils
 import com.example.ui.components.EmptyStateView
-import com.example.ui.components.StatusPill
 import com.example.ui.theme.ScoutGold
 import com.example.ui.theme.ScoutGreenPrimary
 import com.example.ui.theme.StatusAbsent
-import com.example.ui.theme.StatusExcused
-import com.example.ui.theme.StatusPending
 import com.example.ui.theme.StatusPresent
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+private enum class ActivityTabFilter(val label: String) {
+    ALL("الكل"),
+    PLANNED("مخططة"),
+    EXECUTED("منفذة"),
+    CANCELLED("ملغية")
+}
+
+private data class PendingMonthlyExport(
+    val isPlanned: Boolean,
+    val selectedOnly: Boolean,
+    val initialMonth: Int,
+    val initialYear: Int
+)
 
 @Composable
 fun ActivitiesScreen(
@@ -106,25 +104,63 @@ fun ActivitiesScreen(
     onMessage: (String) -> Unit
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var search by remember { mutableStateOf("") }
-    var phaseFilter by remember { mutableStateOf("الكل") }
+    var tabFilter by remember { mutableStateOf(ActivityTabFilter.ALL) }
+    var selectionMode by remember { mutableStateOf(false) }
+    val selectedIds = remember { mutableStateListOf<String>() }
+
     var showEditor by remember { mutableStateOf(false) }
     var editingActivity by remember { mutableStateOf<ScoutActivity?>(null) }
     var viewingActivity by remember { mutableStateOf<ScoutActivity?>(null) }
     var deletingActivity by remember { mutableStateOf<ScoutActivity?>(null) }
+    var showExportChoiceDialog by remember { mutableStateOf(false) }
+    var pendingExport by remember { mutableStateOf<PendingMonthlyExport?>(null) }
+    var exportingPdf by remember { mutableStateOf(false) }
+
+    // Pressing Back exits multi-select mode cleanly before navigating away.
+    BackHandler(enabled = selectionMode) {
+        selectionMode = false
+        selectedIds.clear()
+    }
 
     val groupScouts = remember(scouts, activeGroupId) {
         scouts.filter { !it.archived && it.groupId == activeGroupId }
     }
-    val filtered = remember(activities, search, phaseFilter) {
+
+    val plannedCount = remember(activities) { activities.count { it.parsedPhase == ActivityPhase.PLANNING } }
+    val executedCount = remember(activities) {
+        activities.count { it.parsedPhase == ActivityPhase.ACTIVE || it.parsedPhase == ActivityPhase.COMPLETED }
+    }
+    val cancelledCount = remember(activities) { activities.count { it.parsedPhase == ActivityPhase.CANCELLED } }
+
+    val filtered = remember(activities, search, tabFilter) {
         activities.filter { a ->
             val matchesSearch = search.isBlank() ||
                 a.title.contains(search, ignoreCase = true) ||
                 a.activityType.contains(search, ignoreCase = true) ||
                 a.location.contains(search, ignoreCase = true)
-            val matchesPhase = phaseFilter == "الكل" || a.parsedPhase.arabicLabel == phaseFilter
-            matchesSearch && matchesPhase
+            val matchesTab = when (tabFilter) {
+                ActivityTabFilter.ALL -> true
+                ActivityTabFilter.PLANNED -> a.parsedPhase == ActivityPhase.PLANNING
+                ActivityTabFilter.EXECUTED -> a.parsedPhase == ActivityPhase.ACTIVE || a.parsedPhase == ActivityPhase.COMPLETED
+                ActivityTabFilter.CANCELLED -> a.parsedPhase == ActivityPhase.CANCELLED
+            }
+            matchesSearch && matchesTab
         }
+    }
+
+    val plannedList = remember(filtered) {
+        filtered.filter { it.parsedPhase == ActivityPhase.PLANNING }
+            .sortedWith(compareBy({ if (it.effectiveMonth in 1..12) it.effectiveMonth else 99 }, { it.activityDate }))
+    }
+    val executedList = remember(filtered) {
+        filtered.filter { it.parsedPhase == ActivityPhase.ACTIVE || it.parsedPhase == ActivityPhase.COMPLETED }
+            .sortedByDescending { it.activityDate }
+    }
+    val cancelledList = remember(filtered) {
+        filtered.filter { it.parsedPhase == ActivityPhase.CANCELLED }
+            .sortedByDescending { it.activityDate }
     }
 
     val totalActPresent = filtered.sumOf { it.presentCount }
@@ -133,15 +169,106 @@ fun ActivitiesScreen(
     val totalActMarked = totalActPresent + totalActAbsent + totalActExcused
     val overallActRate = if (totalActMarked > 0) (totalActPresent * 100.0) / totalActMarked else 0.0
 
+    fun toggleSelection(id: String) {
+        if (id in selectedIds) selectedIds.remove(id) else selectedIds.add(id)
+    }
+
+    fun startMonthlyExport(isPlanned: Boolean, selectedOnly: Boolean) {
+        val chosen = if (selectedOnly) activities.filter { it.id in selectedIds } else emptyList()
+        val first = chosen.firstOrNull()
+        val initMonth = first?.effectiveMonth?.takeIf { it in 1..12 } ?: FormatUtils.currentMonth()
+        val initYear = first?.effectiveYear?.takeIf { it in 2020..2100 } ?: FormatUtils.currentYear()
+        pendingExport = PendingMonthlyExport(
+            isPlanned = isPlanned,
+            selectedOnly = selectedOnly,
+            initialMonth = initMonth,
+            initialYear = initYear
+        )
+    }
+
     Scaffold(
         floatingActionButton = {
-            FloatingActionButton(
-                onClick = { editingActivity = null; showEditor = true },
-                containerColor = MaterialTheme.colorScheme.primary,
-                contentColor = MaterialTheme.colorScheme.onPrimary,
-                modifier = Modifier.testTag("add_activity_fab")
+            if (!selectionMode) {
+                FloatingActionButton(
+                    onClick = { editingActivity = null; showEditor = true },
+                    containerColor = MaterialTheme.colorScheme.primary,
+                    contentColor = MaterialTheme.colorScheme.onPrimary,
+                    modifier = Modifier.testTag("add_activity_fab")
+                ) {
+                    Icon(Icons.Rounded.Add, contentDescription = "إضافة نشاط كشفي")
+                }
+            }
+        },
+        bottomBar = {
+            AnimatedVisibility(
+                visible = selectionMode,
+                enter = expandVertically(),
+                exit = shrinkVertically()
             ) {
-                Icon(Icons.Rounded.Add, contentDescription = "إضافة نشاط كشفي")
+                Surface(
+                    tonalElevation = 6.dp,
+                    shadowElevation = 8.dp,
+                    color = MaterialTheme.colorScheme.surface,
+                    shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 12.dp)
+                    ) {
+                        Text(
+                            text = if (selectedIds.isEmpty()) {
+                                "اضغط على الأنشطة التي تريد تضمينها في التقرير"
+                            } else {
+                                "تصدير (${selectedIds.size}) نشاط محدد على الورقة الرسمية:"
+                            },
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            OutlinedButton(
+                                enabled = selectedIds.isNotEmpty() && !exportingPdf,
+                                onClick = { startMonthlyExport(isPlanned = true, selectedOnly = true) },
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("export_selected_planned_pdf_button")
+                            ) {
+                                Icon(Icons.Rounded.CalendarMonth, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("مخطط شهري", maxLines = 1, style = MaterialTheme.typography.labelMedium)
+                            }
+                            Button(
+                                enabled = selectedIds.isNotEmpty() && !exportingPdf,
+                                onClick = { startMonthlyExport(isPlanned = false, selectedOnly = true) },
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("export_selected_executed_pdf_button")
+                            ) {
+                                if (exportingPdf) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(16.dp),
+                                        strokeWidth = 2.dp,
+                                        color = MaterialTheme.colorScheme.onPrimary
+                                    )
+                                } else {
+                                    Icon(Icons.Rounded.PictureAsPdf, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("منفذ شهري", maxLines = 1, style = MaterialTheme.typography.labelMedium)
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     ) { innerPadding ->
@@ -151,108 +278,312 @@ fun ActivitiesScreen(
                 .padding(innerPadding)
                 .padding(horizontal = 16.dp)
         ) {
-            Spacer(Modifier.height(12.dp))
-            OutlinedTextField(
-                value = search,
-                onValueChange = { search = it },
-                placeholder = { Text("ابحث عن نشاط بالاسم أو النوع أو المكان...") },
-                leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = "بحث") },
-                singleLine = true,
-                shape = RoundedCornerShape(14.dp),
-                modifier = Modifier.fillMaxWidth()
-            )
-            Spacer(Modifier.height(8.dp))
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                item {
-                    FilterChip(selected = phaseFilter == "الكل", onClick = { phaseFilter = "الكل" }, label = { Text("الكل") })
-                }
-                items(ActivityPhase.entries) { ph ->
-                    FilterChip(selected = phaseFilter == ph.arabicLabel, onClick = { phaseFilter = ph.arabicLabel }, label = { Text(ph.arabicLabel) })
-                }
-            }
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(10.dp))
 
-            // Overall Activities Attendance Summary
-            Card(
-                shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)),
+            // Row 1: Compact Search + Selection Mode toggle button
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Column(modifier = Modifier.padding(12.dp)) {
-                    Text(
-                        "نسبة الحضور العامة للنشاطات: ${"%.1f".format(overallActRate)}% (${filtered.size} نشاط)",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer
-                    )
-                    Spacer(Modifier.height(6.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        StatusPill("حاضر: $totalActPresent", StatusPresent)
-                        StatusPill("غائب: $totalActAbsent", StatusAbsent)
-                        StatusPill("مجاز/معتذر: $totalActExcused", StatusExcused)
+                OutlinedTextField(
+                    value = search,
+                    onValueChange = { search = it },
+                    placeholder = { Text("ابحث باسم النشاط أو مكانه...", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = "بحث") },
+                    trailingIcon = {
+                        if (search.isNotEmpty()) {
+                            IconButton(onClick = { search = "" }) {
+                                Icon(Icons.Rounded.Close, contentDescription = "مسح البحث")
+                            }
+                        }
+                    },
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.weight(1f)
+                )
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = if (selectionMode) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f)
+                    },
+                    modifier = Modifier
+                        .size(52.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .clickable {
+                            selectionMode = !selectionMode
+                            if (!selectionMode) selectedIds.clear()
+                        }
+                        .testTag("toggle_activity_selection_button")
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = if (selectionMode) Icons.Rounded.Close else Icons.Rounded.Checklist,
+                            contentDescription = if (selectionMode) "إغلاق وضع التحديد" else "تحديد أنشطة للتصدير",
+                            tint = if (selectionMode) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.primary
+                        )
                     }
                 }
             }
+
             Spacer(Modifier.height(10.dp))
+
+            // Row 2: Clean Segmented Phase Tabs with counts
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(4.dp)
+                ) {
+                    ActivityTabFilter.entries.forEach { tab ->
+                        val count = when (tab) {
+                            ActivityTabFilter.ALL -> activities.size
+                            ActivityTabFilter.PLANNED -> plannedCount
+                            ActivityTabFilter.EXECUTED -> executedCount
+                            ActivityTabFilter.CANCELLED -> cancelledCount
+                        }
+                        val isSelected = tabFilter == tab
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(
+                                    if (isSelected) MaterialTheme.colorScheme.surface else MaterialTheme.colorScheme.surface.copy(alpha = 0f)
+                                )
+                                .clickable { tabFilter = tab }
+                                .testTag("activities_tab_${tab.name.lowercase()}")
+                        ) {
+                            Text(
+                                text = "${tab.label} ($count)",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(10.dp))
+
+            // Row 3: Slim, tidy stats strip
+            ActivitySummaryStrip(
+                activityCount = filtered.size,
+                attendanceRate = overallActRate,
+                presentCount = totalActPresent,
+                absentCount = totalActAbsent,
+                excusedCount = totalActExcused
+            )
+
+            Spacer(Modifier.height(6.dp))
+
+            // Row 4: Contextual action row (Normal Export vs Selection Controls)
+            if (selectionMode) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 2.dp)
+                ) {
+                    Text(
+                        text = "المحدد: ${selectedIds.size} من ${filtered.size}",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        val allVisibleSelected = filtered.isNotEmpty() && filtered.all { it.id in selectedIds }
+                        TextButton(
+                            onClick = {
+                                if (allVisibleSelected) {
+                                    selectedIds.removeAll(filtered.map { it.id }.toSet())
+                                } else {
+                                    filtered.forEach { if (it.id !in selectedIds) selectedIds.add(it.id) }
+                                }
+                            },
+                            modifier = Modifier.testTag("select_all_activities_button")
+                        ) {
+                            Text(if (allVisibleSelected) "إلغاء الكل" else "تحديد الكل")
+                        }
+                        TextButton(
+                            onClick = {
+                                selectionMode = false
+                                selectedIds.clear()
+                            }
+                        ) {
+                            Text("إلغاء")
+                        }
+                    }
+                }
+            } else {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    TextButton(
+                        onClick = {
+                            if (filtered.isEmpty()) {
+                                onMessage("لا توجد أنشطة متاحة للتحديد.")
+                            } else {
+                                selectionMode = true
+                            }
+                        },
+                        modifier = Modifier.testTag("start_select_activities_button")
+                    ) {
+                        Icon(Icons.Rounded.Checklist, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("تحديد أنشطة للتصدير")
+                    }
+                    OutlinedButton(
+                        enabled = !exportingPdf,
+                        onClick = { showExportChoiceDialog = true },
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                        modifier = Modifier
+                            .height(48.dp)
+                            .testTag("open_monthly_pdf_menu_button")
+                    ) {
+                        if (exportingPdf) {
+                            CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                        } else {
+                            Icon(Icons.Rounded.PictureAsPdf, contentDescription = null, modifier = Modifier.size(16.dp))
+                        }
+                        Spacer(Modifier.width(6.dp))
+                        Text("تقرير شهري PDF", style = MaterialTheme.typography.labelMedium, maxLines = 1)
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(6.dp))
 
             if (filtered.isEmpty()) {
                 EmptyStateView(
                     icon = Icons.Rounded.EventAvailable,
-                    title = "لا توجد أنشطة مسجلة",
-                    subtitle = "أضف نشاطاً مع تسجيل حضور وتقييم كل فرد (جيد/متوسط/سيء)."
+                    title = "لا توجد أنشطة مطابقة",
+                    subtitle = "أضف نشاطاً جديداً من زر (+) أو غيّر تبويب التصفية بالأعلى."
                 )
             } else {
+                val showGroupedHeaders = tabFilter == ActivityTabFilter.ALL && search.isBlank()
                 LazyColumn(
                     verticalArrangement = Arrangement.spacedBy(10.dp),
-                    contentPadding = PaddingValues(bottom = 88.dp)
+                    contentPadding = PaddingValues(bottom = if (selectionMode) 24.dp else 88.dp)
                 ) {
-                    items(filtered, key = { it.id }) { act ->
-                        val phaseColor = when (act.parsedPhase) {
-                            ActivityPhase.PLANNING -> ScoutGold
-                            ActivityPhase.ACTIVE -> ScoutGreenPrimary
-                            ActivityPhase.COMPLETED -> StatusPresent
-                            ActivityPhase.CANCELLED -> StatusAbsent
-                        }
-                        Card(
-                            shape = RoundedCornerShape(16.dp),
-                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.22f)),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { viewingActivity = act }
-                        ) {
-                            Column(modifier = Modifier.padding(14.dp)) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Text(act.title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-                                    StatusPill(text = act.parsedPhase.arabicLabel, color = phaseColor)
-                                }
-                                Spacer(Modifier.height(6.dp))
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Icon(Icons.Rounded.LocationOn, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(16.dp))
-                                    Spacer(Modifier.width(4.dp))
-                                    Text("${act.location}  •  ${act.activityDate} (${act.startTime} - ${act.endTime})", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                }
-                                Spacer(Modifier.height(6.dp))
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    Icon(Icons.Rounded.People, contentDescription = null, tint = StatusPending, modifier = Modifier.size(16.dp))
-                                    Text("المشاركون: ${act.participantIds.size}", style = MaterialTheme.typography.labelMedium, color = StatusPending)
-                                    if (act.totalAttendanceMarked > 0) {
-                                        StatusPill("حضور ${"%.0f".format(act.attendanceRate)}%", if (act.attendanceRate >= 75.0) StatusPresent else StatusExcused)
-                                    }
-                                    if (act.pdfReportUrl.isNotBlank()) {
-                                        StatusPill("PDF مرفق", ScoutGreenPrimary)
-                                    }
-                                }
+                    if (showGroupedHeaders) {
+                        if (plannedList.isNotEmpty()) {
+                            item(key = "hdr_planned") {
+                                ActivitySectionHeader("النشاطات المخططة", plannedList.size, ScoutGold)
                             }
+                            items(plannedList, key = { it.id }) { act ->
+                                ActivityListCard(
+                                    activity = act,
+                                    selectionMode = selectionMode,
+                                    isSelected = act.id in selectedIds,
+                                    onClick = {
+                                        if (selectionMode) toggleSelection(act.id) else viewingActivity = act
+                                    },
+                                    onLongClick = {
+                                        selectionMode = true
+                                        if (act.id !in selectedIds) selectedIds.add(act.id)
+                                    }
+                                )
+                            }
+                        }
+                        if (executedList.isNotEmpty()) {
+                            item(key = "hdr_executed") {
+                                ActivitySectionHeader("قيد التنفيذ والمكتملة", executedList.size, ScoutGreenPrimary)
+                            }
+                            items(executedList, key = { it.id }) { act ->
+                                ActivityListCard(
+                                    activity = act,
+                                    selectionMode = selectionMode,
+                                    isSelected = act.id in selectedIds,
+                                    onClick = {
+                                        if (selectionMode) toggleSelection(act.id) else viewingActivity = act
+                                    },
+                                    onLongClick = {
+                                        selectionMode = true
+                                        if (act.id !in selectedIds) selectedIds.add(act.id)
+                                    }
+                                )
+                            }
+                        }
+                        if (cancelledList.isNotEmpty()) {
+                            item(key = "hdr_cancelled") {
+                                ActivitySectionHeader("النشاطات الملغية", cancelledList.size, StatusAbsent)
+                            }
+                            items(cancelledList, key = { it.id }) { act ->
+                                ActivityListCard(
+                                    activity = act,
+                                    selectionMode = selectionMode,
+                                    isSelected = act.id in selectedIds,
+                                    onClick = {
+                                        if (selectionMode) toggleSelection(act.id) else viewingActivity = act
+                                    },
+                                    onLongClick = {
+                                        selectionMode = true
+                                        if (act.id !in selectedIds) selectedIds.add(act.id)
+                                    }
+                                )
+                            }
+                        }
+                    } else {
+                        val flatList = when (tabFilter) {
+                            ActivityTabFilter.PLANNED -> plannedList
+                            ActivityTabFilter.EXECUTED -> executedList
+                            ActivityTabFilter.CANCELLED -> cancelledList
+                            ActivityTabFilter.ALL -> filtered
+                        }
+                        items(flatList, key = { it.id }) { act ->
+                            ActivityListCard(
+                                activity = act,
+                                selectionMode = selectionMode,
+                                isSelected = act.id in selectedIds,
+                                onClick = {
+                                    if (selectionMode) toggleSelection(act.id) else viewingActivity = act
+                                },
+                                onLongClick = {
+                                    selectionMode = true
+                                    if (act.id !in selectedIds) selectedIds.add(act.id)
+                                }
+                            )
                         }
                     }
                 }
             }
         }
+    }
+
+    if (showExportChoiceDialog) {
+        ActivityExportTypeDialog(
+            onDismiss = { showExportChoiceDialog = false },
+            onExportPlanned = {
+                showExportChoiceDialog = false
+                startMonthlyExport(isPlanned = true, selectedOnly = false)
+            },
+            onExportExecuted = {
+                showExportChoiceDialog = false
+                startMonthlyExport(isPlanned = false, selectedOnly = false)
+            },
+            onStartSelection = {
+                showExportChoiceDialog = false
+                if (filtered.isEmpty()) onMessage("لا توجد أنشطة للتحديد.")
+                else selectionMode = true
+            }
+        )
     }
 
     if (showEditor) {
@@ -280,115 +611,47 @@ fun ActivitiesScreen(
         val actRecords = remember(act.id, attendanceRecords) {
             attendanceRecords.filter { it.activityId == act.id || (act.linkedSessionId.isNotBlank() && it.sessionId == act.linkedSessionId) }
         }
-        AlertDialog(
-            onDismissRequest = { viewingActivity = null },
-            title = { Text(act.title) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.verticalScroll(rememberScrollState())) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        StatusPill(act.activityType, ScoutGreenPrimary)
-                        StatusPill(act.parsedPhase.arabicLabel, ScoutGold)
-                    }
-                    Text("المكان: ${act.location}", style = MaterialTheme.typography.bodyMedium)
-                    Text("التاريخ: ${act.activityDate}  |  الوقت: ${act.startTime} - ${act.endTime}", style = MaterialTheme.typography.bodyMedium)
-                    if (act.totalAttendanceMarked > 0) {
-                        Text(
-                            "نسبة الحضور: ${"%.1f".format(act.attendanceRate)}% (حاضر ${act.presentCount} | غائب ${act.absentCount} | مجاز ${act.excusedCount})",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.primary,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-                    if (act.description.isNotBlank()) Text("الوصف: ${act.description}", style = MaterialTheme.typography.bodySmall)
-                    if (act.notes.isNotBlank()) Text("ملاحظات: ${act.notes}", style = MaterialTheme.typography.bodySmall)
-                    HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
-                    Text("الحضور والتقييم (${actRecords.size.takeIf { it > 0 } ?: act.participantNames.size}):", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                    if (actRecords.isNotEmpty()) {
-                        actRecords.forEach { rec ->
-                            val eStr = if (rec.excuseReason.isNotBlank()) " (السبب: ${rec.excuseReason})" else ""
-                            val behaviorInfo = when (rec.parsedRating) {
-                                ActivityEvaluation.GOOD -> "جيدة" to StatusPresent
-                                ActivityEvaluation.AVERAGE -> "متوسطة" to StatusPending
-                                ActivityEvaluation.POOR -> "سيئة" to StatusAbsent
-                                ActivityEvaluation.NONE -> null
-                            }
-                            Column(verticalArrangement = Arrangement.spacedBy(2.dp), modifier = Modifier.padding(vertical = 2.dp)) {
-                                Text("• ${rec.scoutName} — ${rec.parsedStatus.arabicLabel}$eStr", style = MaterialTheme.typography.bodySmall)
-                                if (behaviorInfo != null) {
-                                    Row(modifier = Modifier.padding(start = 10.dp)) {
-                                        StatusPill("أسلوبه وتصرفاته: ${behaviorInfo.first}", behaviorInfo.second)
-                                    }
-                                }
-                            }
-                        }
-                    } else if (act.participantNames.isNotEmpty()) {
-                        Text(act.participantNames.joinToString(" • "), style = MaterialTheme.typography.bodySmall)
-                    } else {
-                        Text("لم يُسجّل مشاركون بعد.", style = MaterialTheme.typography.bodySmall)
-                    }
-                    Spacer(Modifier.height(6.dp))
-                    OutlinedButton(
-                        onClick = {
-                            runCatching {
-                                val file = PdfExportUtils.exportActivityPdf(context, act, ScoutsRepository.groupDisplayName(act.groupId), actRecords)
-                                ExportUtils.shareFile(context, file, "application/pdf", "مشاركة تقرير النشاط PDF")
-                            }.onFailure { onMessage("تعذّر تصدير تقرير النشاط PDF.") }
-                        },
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Icon(Icons.Rounded.PictureAsPdf, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("تصدير تقرير النشاط PDF")
-                    }
-                    if (act.pdfReportUrl.isNotBlank() && SafeUrlUtils.isAllowedPdfUrl(act.pdfReportUrl)) {
-                        OutlinedButton(
-                            onClick = {
-                                runCatching {
-                                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(act.pdfReportUrl)))
-                                }.onFailure { onMessage("تعذّر فتح رابط التقرير.") }
-                            },
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Icon(Icons.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text(act.pdfReportTitle.ifBlank { "فتح تقرير PDF المرفق" })
+        ActivityDetailsDialog(
+            activity = act,
+            user = user,
+            actRecords = actRecords,
+            exportingPdf = exportingPdf,
+            onDismiss = { viewingActivity = null },
+            onEdit = {
+                editingActivity = act
+                viewingActivity = null
+                showEditor = true
+            },
+            onExportSinglePdf = {
+                exportingPdf = true
+                scope.launch {
+                    val result = withContext(Dispatchers.IO) {
+                        runCatching {
+                            PdfExportUtils.exportActivityPdf(
+                                context,
+                                act,
+                                ScoutsRepository.groupDisplayName(act.groupId),
+                                actRecords
+                            )
                         }
                     }
-                    if (user.parsedRole.canManageScouts) {
-                        if (!act.archived) {
-                            OutlinedButton(
-                                onClick = {
-                                    onSaveActivityWithAttendance(act.copy(status = "archived"), emptyList(), false)
-                                    viewingActivity = null
-                                },
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Icon(Icons.Rounded.Archive, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("أرشفة النشاط")
-                            }
-                        }
-                        OutlinedButton(
-                            onClick = { viewingActivity = null; deletingActivity = act },
-                            colors = ButtonDefaults.outlinedButtonColors(contentColor = StatusAbsent),
-                            border = BorderStroke(1.dp, StatusAbsent.copy(alpha = 0.5f)),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Icon(Icons.Rounded.Delete, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("حذف النشاط")
-                        }
+                    exportingPdf = false
+                    result.onSuccess { file ->
+                        ExportUtils.shareFile(context, file, "application/pdf", "مشاركة تقرير النشاط PDF")
+                    }.onFailure {
+                        onMessage("تعذّر تصدير تقرير النشاط PDF.")
                     }
                 }
             },
-            confirmButton = {
-                Button(onClick = {
-                    editingActivity = act
-                    viewingActivity = null
-                    showEditor = true
-                }) { Text("تعديل") }
+            onArchive = {
+                onSaveActivityWithAttendance(act.copy(status = "archived"), emptyList(), false)
+                viewingActivity = null
             },
-            dismissButton = { TextButton(onClick = { viewingActivity = null }) { Text("إغلاق") } }
+            onDelete = {
+                viewingActivity = null
+                deletingActivity = act
+            },
+            onMessage = onMessage
         )
     }
 
@@ -406,227 +669,80 @@ fun ActivitiesScreen(
             dismissButton = { TextButton(onClick = { deletingActivity = null }) { Text("إلغاء") } }
         )
     }
-}
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
-@Composable
-private fun ActivityEditorDialog(
-    initial: ScoutActivity?,
-    existingRecords: List<AttendanceRecord>,
-    groupId: String,
-    groupScouts: List<Scout>,
-    onDismiss: () -> Unit,
-    onSave: (ScoutActivity, List<ActivityAttendanceEntry>) -> Unit
-) {
-    var activityType by remember { mutableStateOf(initial?.activityType ?: SCOUT_ACTIVITY_TYPES.first()) }
-    var phase by remember { mutableStateOf(initial?.parsedPhase ?: ActivityPhase.ACTIVE) }
-    var title by remember { mutableStateOf(initial?.title ?: "") }
-    var location by remember { mutableStateOf(initial?.location ?: "") }
-    var date by remember { mutableStateOf(initial?.activityDate ?: FormatUtils.todayIso()) }
-    var startTime by remember { mutableStateOf(initial?.startTime ?: "15:00") }
-    var endTime by remember { mutableStateOf(initial?.endTime ?: "18:00") }
-    var description by remember { mutableStateOf(initial?.description ?: "") }
-    var notes by remember { mutableStateOf(initial?.notes ?: "") }
-    var pdfReportUrl by remember { mutableStateOf(initial?.pdfReportUrl ?: "") }
-    var pdfReportTitle by remember { mutableStateOf(initial?.pdfReportTitle ?: "") }
-    var typeExpanded by remember { mutableStateOf(false) }
-    val photos = remember { mutableStateListOf<String>().apply { addAll(initial?.photoUrls ?: emptyList()) } }
-    var errorMsg by remember { mutableStateOf<String?>(null) }
-
-    val statusMap = remember(initial?.id, groupScouts, existingRecords) {
-        val recByScout = existingRecords.associateBy { it.scoutId }
-        val prevIds = initial?.participantIds?.toSet() ?: emptySet()
-        mutableStateMapOf<String, String>().apply {
-            groupScouts.forEach { s ->
-                val defaultStatus = recByScout[s.id]?.status ?: if (s.id in prevIds || initial == null) AttendanceStatus.PRESENT.raw else AttendanceStatus.ABSENT.raw
-                put(s.id, defaultStatus)
-            }
+    pendingExport?.let { req ->
+        val selectedActs = remember(req, activities, selectedIds.size) {
+            if (req.selectedOnly) activities.filter { it.id in selectedIds } else activities.filter { it.groupId == activeGroupId }
         }
-    }
-    val excuseMap = remember(initial?.id, groupScouts, existingRecords) {
-        val recByScout = existingRecords.associateBy { it.scoutId }
-        mutableStateMapOf<String, String>().apply {
-            groupScouts.forEach { s -> put(s.id, recByScout[s.id]?.excuseReason ?: "") }
+        val dialogTitle = when {
+            req.selectedOnly && req.isPlanned -> "تصدير (${selectedActs.size}) نشاط محدد كمخطط شهري"
+            req.selectedOnly && !req.isPlanned -> "تصدير (${selectedActs.size}) نشاط محدد كمنفذ شهري"
+            req.isPlanned -> "تقرير النشاطات المخططة الشهري PDF"
+            else -> "تقرير النشاطات المنفذة الشهري PDF (مع الصور)"
         }
-    }
-    val ratingMap = remember(initial?.id, groupScouts, existingRecords) {
-        val recByScout = existingRecords.associateBy { it.scoutId }
-        mutableStateMapOf<String, String>().apply {
-            groupScouts.forEach { s -> put(s.id, recByScout[s.id]?.rating ?: "") }
+        val dialogSubtitle = if (req.selectedOnly) {
+            "سيُدرج التقرير الأنشطة التي حددتها فقط (${selectedActs.size} نشاط) على الورقة الرسمية A4 مع الأعداد دون أسماء."
+        } else {
+            "سيتم إنشاء ملف PDF بالورقة الرسمية A4 مع الأعداد فقط دون أسماء الأفراد."
         }
-    }
-
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(5)) { uris: List<Uri> ->
-        uris.forEach { if (photos.size < 10) photos.add(it.toString()) }
-    }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(if (initial == null) "إضافة نشاط مع حضور وتقييم" else "تعديل النشاط والحضور والتقييم") },
-        text = {
-            Column(
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
-            ) {
-                ExposedDropdownMenuBox(expanded = typeExpanded, onExpandedChange = { typeExpanded = !typeExpanded }) {
-                    OutlinedTextField(
-                        value = activityType,
-                        onValueChange = {},
-                        readOnly = true,
-                        label = { Text("نوع النشاط") },
-                        trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = typeExpanded) },
-                        modifier = Modifier.menuAnchor().fillMaxWidth()
-                    )
-                    ExposedDropdownMenu(expanded = typeExpanded, onDismissRequest = { typeExpanded = false }) {
-                        SCOUT_ACTIVITY_TYPES.forEach { t ->
-                            DropdownMenuItem(text = { Text(t) }, onClick = { activityType = t; typeExpanded = false })
-                        }
-                    }
-                }
-                Text("مرحلة النشاط:", style = MaterialTheme.typography.labelMedium)
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    items(ActivityPhase.entries) { ph ->
-                        FilterChip(selected = phase == ph, onClick = { phase = ph }, label = { Text(ph.arabicLabel) })
-                    }
-                }
-                OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text("اسم النشاط *") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(value = location, onValueChange = { location = it }, label = { Text("مكان النشاط *") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(value = date, onValueChange = { date = it }, label = { Text("تاريخ النشاط") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(value = startTime, onValueChange = { startTime = it }, label = { Text("البداية") }, singleLine = true, modifier = Modifier.weight(1f))
-                    OutlinedTextField(value = endTime, onValueChange = { endTime = it }, label = { Text("النهاية") }, singleLine = true, modifier = Modifier.weight(1f))
-                }
-                OutlinedTextField(value = description, onValueChange = { description = it }, label = { Text("وصف النشاط") }, minLines = 2, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(value = notes, onValueChange = { notes = it }, label = { Text("ملاحظات إضافية") }, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(value = pdfReportTitle, onValueChange = { pdfReportTitle = it }, label = { Text("عنوان تقرير PDF خارجي (اختياري)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(value = pdfReportUrl, onValueChange = { pdfReportUrl = it }, label = { Text("رابط تقرير PDF (https://...)") }, placeholder = { Text("رابط Google Drive أو موقع آمن") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                OutlinedButton(
-                    onClick = { picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Icon(Icons.Rounded.AddAPhoto, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("إرفاق صور النشاط (${photos.size})")
-                }
-                HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
-                Text("الحضور وتقييم كل فرد (${groupScouts.size}):", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                if (groupScouts.isEmpty()) {
-                    Text("لا يوجد كشافون نشطون في الفرقة حالياً.", style = MaterialTheme.typography.bodySmall, color = StatusExcused)
+        MonthYearReportDialog(
+            title = dialogTitle,
+            subtitle = dialogSubtitle,
+            initialMonth = req.initialMonth,
+            initialYear = req.initialYear,
+            onDismiss = { pendingExport = null },
+            onConfirm = { selectedYear, selectedMonth ->
+                pendingExport = null
+                exportingPdf = true
+                val gName = ScoutsRepository.groupDisplayName(activeGroupId)
+                val targetActs = if (req.selectedOnly) {
+                    activities.filter { it.id in selectedIds }
                 } else {
-                    groupScouts.forEach { scout ->
-                        val st = statusMap[scout.id] ?: AttendanceStatus.PRESENT.raw
-                        val rt = ratingMap[scout.id] ?: ""
-                        Card(
-                            shape = RoundedCornerShape(10.dp),
-                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Column(modifier = Modifier.padding(8.dp)) {
-                                Text(scout.fullName, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Bold)
-                                FlowRow(
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    verticalArrangement = Arrangement.spacedBy(2.dp)
-                                ) {
-                                    AttendanceStatus.entries.forEach { opt ->
-                                        FilterChip(
-                                            selected = st == opt.raw,
-                                            onClick = { statusMap[scout.id] = opt.raw },
-                                            label = { Text(opt.arabicLabel, style = MaterialTheme.typography.labelSmall) }
-                                        )
-                                    }
-                                }
-                                AnimatedVisibility(visible = st == AttendanceStatus.EXCUSED.raw) {
-                                    OutlinedTextField(
-                                        value = excuseMap[scout.id] ?: "",
-                                        onValueChange = { excuseMap[scout.id] = it },
-                                        label = { Text("اكتب السبب") },
-                                        singleLine = true,
-                                        modifier = Modifier.fillMaxWidth().padding(top = 4.dp)
-                                    )
-                                }
-                                AnimatedVisibility(visible = st == AttendanceStatus.PRESENT.raw) {
-                                    Column(modifier = Modifier.padding(top = 6.dp)) {
-                                        Text(
-                                            "أسلوبه وتصرفاته في النشاط:",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            fontWeight = FontWeight.Bold,
-                                            color = MaterialTheme.colorScheme.primary
-                                        )
-                                        FlowRow(
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                            verticalArrangement = Arrangement.spacedBy(2.dp)
-                                        ) {
-                                            listOf(
-                                                Triple(ActivityEvaluation.GOOD, "جيدة", StatusPresent),
-                                                Triple(ActivityEvaluation.AVERAGE, "متوسطة", StatusPending),
-                                                Triple(ActivityEvaluation.POOR, "سيئة", StatusAbsent)
-                                            ).forEach { (ev, behaviorLabel, accent) ->
-                                                FilterChip(
-                                                    selected = rt == ev.raw,
-                                                    onClick = { ratingMap[scout.id] = if (rt == ev.raw) "" else ev.raw },
-                                                    label = { Text(behaviorLabel, style = MaterialTheme.typography.labelSmall) },
-                                                    colors = FilterChipDefaults.filterChipColors(
-                                                        selectedContainerColor = accent.copy(alpha = 0.2f),
-                                                        selectedLabelColor = accent
-                                                    ),
-                                                    modifier = Modifier.testTag("behavior_${scout.id}_${ev.raw}")
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
+                    activities.filter { it.groupId == activeGroupId }
+                }
+                val groupRecs = attendanceRecords.filter { it.groupId == activeGroupId }
+                scope.launch {
+                    val result = withContext(Dispatchers.IO) {
+                        runCatching {
+                            if (req.isPlanned) {
+                                PdfExportUtils.exportPlannedActivitiesMonthlyPdf(
+                                    context = context,
+                                    groupName = gName,
+                                    year = selectedYear,
+                                    month = selectedMonth,
+                                    allActivities = targetActs,
+                                    useProvidedAsIs = req.selectedOnly
+                                )
+                            } else {
+                                PdfExportUtils.exportExecutedActivitiesMonthlyPdf(
+                                    context = context,
+                                    groupName = gName,
+                                    year = selectedYear,
+                                    month = selectedMonth,
+                                    allActivities = targetActs,
+                                    allRecords = groupRecs,
+                                    useProvidedAsIs = req.selectedOnly
+                                )
                             }
                         }
                     }
-                }
-                if (!errorMsg.isNullOrBlank()) {
-                    Text(errorMsg ?: "", color = StatusAbsent, style = MaterialTheme.typography.bodySmall)
+                    exportingPdf = false
+                    result.onSuccess { file ->
+                        if (req.selectedOnly) {
+                            selectionMode = false
+                            selectedIds.clear()
+                        }
+                        ExportUtils.shareFile(
+                            context,
+                            file,
+                            "application/pdf",
+                            if (req.isPlanned) "مشاركة تقرير النشاطات المخططة PDF" else "مشاركة تقرير النشاطات المنفذة PDF"
+                        )
+                    }.onFailure { err ->
+                        onMessage("تعذّر إنشاء التقرير: ${err.localizedMessage ?: "خطأ غير متوقع"}")
+                    }
                 }
             }
-        },
-        confirmButton = {
-            Button(
-                onClick = {
-                    if (title.trim().length < 2 || location.trim().isEmpty()) {
-                        errorMsg = "يرجى إدخال اسم ومكان النشاط."
-                        return@Button
-                    }
-                    if (!SafeUrlUtils.isAllowedPdfUrl(pdfReportUrl)) {
-                        errorMsg = "رابط تقرير PDF يجب أن يبدأ بـ https://"
-                        return@Button
-                    }
-                    val entries = groupScouts.map { s ->
-                        val st = statusMap[s.id] ?: AttendanceStatus.PRESENT.raw
-                        ActivityAttendanceEntry(
-                            scout = s,
-                            statusRaw = st,
-                            excuseReason = if (st == AttendanceStatus.EXCUSED.raw) (excuseMap[s.id] ?: "") else "",
-                            rating = if (st == AttendanceStatus.PRESENT.raw) (ratingMap[s.id] ?: "") else ""
-                        )
-                    }
-                    onSave(
-                        (initial ?: ScoutActivity()).copy(
-                            groupId = groupId,
-                            activityType = activityType,
-                            phase = phase.raw,
-                            title = title.trim(),
-                            location = location.trim(),
-                            activityDate = date.trim(),
-                            startTime = startTime.trim(),
-                            endTime = endTime.trim(),
-                            description = description.trim(),
-                            notes = notes.trim(),
-                            pdfReportUrl = pdfReportUrl.trim(),
-                            pdfReportTitle = pdfReportTitle.trim(),
-                            photoUrls = photos.toList()
-                        ),
-                        entries
-                    )
-                }
-            ) { Text("حفظ ومزامنة") }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("إلغاء") } }
-    )
+        )
+    }
 }

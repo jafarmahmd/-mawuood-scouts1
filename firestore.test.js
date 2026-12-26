@@ -338,16 +338,23 @@ test("Financial integrity: IQD bounds enforced, non-deletable, Group Admin block
   // Group Admin blocked from fund read/write
   await assertFails(ag1.collection("fundPayments").where("groupId", "==", G1).get());
   await assertFails(ag1.collection("fundPayments").doc("pay2").set({ ...validPayment, recordedBy: ADMIN_G1_UID }));
-  // Nobody can hard-delete an ACTIVE (non-voided) financial record (even General Supervisor!)
-  await assertFails(adminDb.collection("fundPayments").doc("pay1").delete());
-  // Group leader can void a payment with a reason; then General Supervisor can hard-delete ONLY voided records
+  // Group Admin and cross-group leader CANNOT delete financial records
+  const lg2 = testEnv.authenticatedContext(LEADER_G2_UID).firestore();
+  const catDb = testEnv.authenticatedContext(CAT_UID).firestore();
+  await assertFails(ag1.collection("fundPayments").doc("pay1").delete());
+  await assertFails(lg2.collection("fundPayments").doc("pay1").delete());
+  // Group leader can void a payment with a reason
   await assertSucceeds(lg1.collection("fundPayments").doc("pay1").update({
     voided: true,
     voidReason: "خطأ في الإدخال",
     updatedAt: ts,
   }));
-  await assertFails(lg1.collection("fundPayments").doc("pay1").delete());
-  await assertSucceeds(adminDb.collection("fundPayments").doc("pay1").delete());
+  // Own-group leader, category leader, and general supervisor CAN delete group fund records (group fund reset)
+  await assertSucceeds(lg1.collection("fundPayments").doc("pay1").delete());
+  await assertSucceeds(catDb.collection("fundPayments").doc("pay_cat").set({ ...validPayment, recordedBy: CAT_UID }));
+  await assertSucceeds(catDb.collection("fundPayments").doc("pay_cat").delete());
+  await assertSucceeds(adminDb.collection("fundPayments").doc("pay_sup").set({ ...validPayment, recordedBy: ADMIN_UID }));
+  await assertSucceeds(adminDb.collection("fundPayments").doc("pay_sup").delete());
 
   // Audit logs immutable
   await assertSucceeds(lg1.collection("auditLogs").doc("log1").set({
@@ -771,6 +778,99 @@ test("Supervisor can delete other user accounts but not self", async () => {
   await assertFails(adminDb.collection("users").doc(ADMIN_UID).delete());
   await assertFails(lg1.collection("users").doc(PENDING_UID).delete());
   await assertSucceeds(adminDb.collection("users").doc(PENDING_UID).delete());
+});
+
+test("Scout responsibility, experienceLevel, activity plannedMonth, and group reset expense isolation", async () => {
+  const lg1 = testEnv.authenticatedContext(LEADER_G1_UID).firestore();
+  const lg2 = testEnv.authenticatedContext(LEADER_G2_UID).firestore();
+  const ag1 = testEnv.authenticatedContext(ADMIN_G1_UID).firestore();
+  const catDb = testEnv.authenticatedContext(CAT_UID).firestore();
+  const ts = pastDate();
+
+  // Valid responsibility & experienceLevel
+  await assertSucceeds(lg1.collection("scouts").doc("s_roles").set({
+    ...scoutPayload(G1, "فرقة لواء الحمد (المقر)", LEADER_G1_UID),
+    responsibility: "first_corporal",
+    experienceLevel: "experienced",
+  }));
+  await assertSucceeds(lg1.collection("scouts").doc("s_roles").update({
+    responsibility: "media_officer",
+    experienceLevel: "new",
+    updatedAt: ts,
+  }));
+  // Invalid responsibility / experienceLevel rejected
+  await assertFails(lg1.collection("scouts").doc("s_bad_role").set({
+    ...scoutPayload(G1, "فرقة لواء الحمد (المقر)", LEADER_G1_UID),
+    responsibility: "commander_invalid",
+  }));
+  await assertFails(lg1.collection("scouts").doc("s_bad_exp").set({
+    ...scoutPayload(G1, "فرقة لواء الحمد (المقر)", LEADER_G1_UID),
+    experienceLevel: "master",
+  }));
+
+  // Valid plannedMonth (1..12) vs out-of-range (13)
+  await assertSucceeds(lg1.collection("activities").doc("act_plan_5").set({
+    groupId: G1,
+    activityType: "ورشة تدريبية",
+    title: "نشاط مخطط لشهر أيار",
+    location: "المقر",
+    activityDate: "2026-05-10",
+    startTime: "15:00",
+    endTime: "18:00",
+    status: "active",
+    phase: "planning",
+    plannedMonth: 5,
+    createdBy: LEADER_G1_UID,
+    createdByName: "قائد لواء الحمد",
+    version: 1,
+    createdAt: ts,
+    updatedAt: ts,
+  }));
+  await assertFails(lg1.collection("activities").doc("act_plan_13").set({
+    groupId: G1,
+    activityType: "ورشة تدريبية",
+    title: "شهر غير صحيح",
+    location: "المقر",
+    activityDate: "2026-05-10",
+    startTime: "15:00",
+    endTime: "18:00",
+    status: "active",
+    phase: "planning",
+    plannedMonth: 13,
+    createdBy: LEADER_G1_UID,
+    createdByName: "قائد لواء الحمد",
+    version: 1,
+    createdAt: ts,
+    updatedAt: ts,
+  }));
+
+  // Fund expense reset isolation: G1 leader deletes G1 expense only, G2 leader & GROUP_ADMIN denied
+  await assertSucceeds(lg1.collection("fundExpenses").doc("exp_g1").set({
+    groupId: G1,
+    reason: "تجهيز قرطاسية",
+    amountIqd: 10000,
+    expenseDate: "2026-12-20",
+    responsibleName: "قائد لواء الحمد",
+    recordedBy: LEADER_G1_UID,
+    recordedByName: "قائد لواء الحمد",
+    createdAt: ts,
+    updatedAt: ts,
+  }));
+  await assertFails(lg2.collection("fundExpenses").doc("exp_g1").delete());
+  await assertFails(ag1.collection("fundExpenses").doc("exp_g1").delete());
+  await assertSucceeds(lg1.collection("fundExpenses").doc("exp_g1").delete());
+  await assertSucceeds(catDb.collection("fundExpenses").doc("exp_cat").set({
+    groupId: G2,
+    reason: "مصروف فرقة أخرى",
+    amountIqd: 5000,
+    expenseDate: "2026-12-20",
+    responsibleName: "قائد الفئة",
+    recordedBy: CAT_UID,
+    recordedByName: "قائد الفئة",
+    createdAt: ts,
+    updatedAt: ts,
+  }));
+  await assertSucceeds(catDb.collection("fundExpenses").doc("exp_cat").delete());
 });
 
 

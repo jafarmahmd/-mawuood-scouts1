@@ -17,6 +17,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Assessment
+import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.Save
@@ -24,6 +25,7 @@ import androidx.compose.material.icons.rounded.TableChart
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -33,12 +35,17 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import com.example.data.model.AttendanceRecord
 import com.example.data.model.AttendanceSession
 import com.example.data.model.FundExpense
 import com.example.data.model.FundPayment
@@ -51,6 +58,7 @@ import com.example.data.model.UserAccount
 import com.example.data.repository.ScoutsRepository
 import com.example.data.util.ExportUtils
 import com.example.data.util.FormatUtils
+import com.example.data.util.PdfExportUtils
 import com.example.ui.components.EmptyStateView
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.StatusPill
@@ -65,6 +73,7 @@ fun ReportsScreen(
     activeGroupId: String,
     scouts: List<Scout>,
     sessions: List<AttendanceSession>,
+    attendanceRecords: List<AttendanceRecord>,
     activities: List<ScoutActivity>,
     payments: List<FundPayment>,
     expenses: List<FundExpense>,
@@ -73,7 +82,10 @@ fun ReportsScreen(
     onMessage: (String) -> Unit
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var periodType by remember { mutableStateOf(ReportPeriodType.MONTHLY) }
+    var monthReportMode by remember { mutableStateOf<Boolean?>(null) } // true=planned, false=executed
+    var exportingPdf by remember { mutableStateOf(false) }
     val year = FormatUtils.currentYear()
     val month = FormatUtils.currentMonth()
     val half = if (month <= 6) 1 else 2
@@ -189,12 +201,22 @@ fun ReportsScreen(
                     onClick = {
                         try {
                             val rows = gScouts.map { s ->
-                                listOf(s.scoutCode, s.fullName, s.parsedLevel.arabicLabel, FormatUtils.calculateAge(s.birthDate).toString(), s.phone, s.guardianPhone, if (s.archived) "مؤرشف" else "نشط")
+                                listOf(
+                                    s.scoutCode,
+                                    s.fullName,
+                                    s.parsedLevel.arabicLabel,
+                                    s.parsedResponsibility.arabicLabel,
+                                    s.parsedExperience.arabicLabel,
+                                    FormatUtils.calculateAge(s.birthDate).toString(),
+                                    s.phone,
+                                    s.guardianPhone,
+                                    if (s.archived) "مؤرشف" else "نشط"
+                                )
                             }
                             val file = ExportUtils.exportCsvForExcel(
                                 context,
                                 "scouts_${activeGroupId}_$year",
-                                listOf("الرمز", "الاسم الكامل", "المستوى", "العمر", "الهاتف", "هاتف ولي الأمر", "الحالة"),
+                                listOf("الرمز", "الاسم الكامل", "المستوى", "المسؤولية", "حالة الفرد", "العمر", "الهاتف", "هاتف ولي الأمر", "الحالة"),
                                 rows
                             )
                             ExportUtils.shareFile(context, file, "text/csv", "تصدير كشف الكشافين Excel")
@@ -211,6 +233,39 @@ fun ReportsScreen(
                     Icon(Icons.Rounded.TableChart, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(4.dp))
                     Text("Excel الكشافين")
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                OutlinedButton(
+                    enabled = !exportingPdf,
+                    onClick = { monthReportMode = true },
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .testTag("reports_planned_monthly_pdf_button")
+                ) {
+                    Icon(Icons.Rounded.CalendarMonth, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("المخطط الشهري PDF", style = MaterialTheme.typography.labelMedium, maxLines = 1)
+                }
+                OutlinedButton(
+                    enabled = !exportingPdf,
+                    onClick = { monthReportMode = false },
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .testTag("reports_executed_monthly_pdf_button")
+                ) {
+                    if (exportingPdf) {
+                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                    } else {
+                        Icon(Icons.Rounded.PictureAsPdf, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("المنفذ مع الصور PDF", style = MaterialTheme.typography.labelMedium, maxLines = 1)
+                    }
                 }
             }
             Spacer(Modifier.height(8.dp))
@@ -377,5 +432,52 @@ fun ReportsScreen(
                 }
             }
         }
+    }
+
+    monthReportMode?.let { isPlanned ->
+        MonthYearReportDialog(
+            title = if (isPlanned) "تقرير النشاطات المخططة الشهري PDF" else "تقرير النشاطات المنفذة الشهري PDF (مع الصور)",
+            onDismiss = { monthReportMode = null },
+            onConfirm = { selectedYear, selectedMonth ->
+                monthReportMode = null
+                exportingPdf = true
+                val gRecs = attendanceRecords.filter { it.groupId == activeGroupId }
+                scope.launch {
+                    val result = withContext(Dispatchers.IO) {
+                        runCatching {
+                            if (isPlanned) {
+                                PdfExportUtils.exportPlannedActivitiesMonthlyPdf(
+                                    context = context,
+                                    groupName = groupName,
+                                    year = selectedYear,
+                                    month = selectedMonth,
+                                    allActivities = gActivities
+                                )
+                            } else {
+                                PdfExportUtils.exportExecutedActivitiesMonthlyPdf(
+                                    context = context,
+                                    groupName = groupName,
+                                    year = selectedYear,
+                                    month = selectedMonth,
+                                    allActivities = gActivities,
+                                    allRecords = gRecs
+                                )
+                            }
+                        }
+                    }
+                    exportingPdf = false
+                    result.onSuccess { file ->
+                        ExportUtils.shareFile(
+                            context,
+                            file,
+                            "application/pdf",
+                            if (isPlanned) "مشاركة تقرير النشاطات المخططة PDF" else "مشاركة تقرير النشاطات المنفذة PDF"
+                        )
+                    }.onFailure { err ->
+                        onMessage("تعذّر إنشاء التقرير: ${err.localizedMessage ?: "خطأ غير متوقع"}")
+                    }
+                }
+            }
+        )
     }
 }

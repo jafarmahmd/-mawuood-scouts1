@@ -342,6 +342,42 @@ class MainViewModel(
             repository.deleteActivity(activity, actor)
         }
 
+    fun resetGroupActivities(groupId: String) {
+        val actor = (userState.value as? UiState.Success)?.data
+        if (actor == null || actor.parsedStatus != AccountStatus.APPROVED) {
+            _messages.tryEmit("ليس لديك صلاحية لتنفيذ هذه العملية.")
+            return
+        }
+        viewModelScope.launch {
+            _isBusy.value = true
+            val result = repository.resetGroupActivities(groupId, actor)
+            _isBusy.value = false
+            result.onSuccess { count ->
+                _messages.tryEmit("تم تصفير نشاطات الفرقة بنجاح ($count نشاط).")
+            }.onFailure { err ->
+                _messages.tryEmit(err.localizedMessage ?: "تعذّر تصفير نشاطات الفرقة.")
+            }
+        }
+    }
+
+    fun resetGroupFund(groupId: String) {
+        val actor = (userState.value as? UiState.Success)?.data
+        if (actor == null || actor.parsedStatus != AccountStatus.APPROVED) {
+            _messages.tryEmit("ليس لديك صلاحية لتنفيذ هذه العملية.")
+            return
+        }
+        viewModelScope.launch {
+            _isBusy.value = true
+            val result = repository.resetGroupFund(groupId, actor)
+            _isBusy.value = false
+            result.onSuccess { count ->
+                _messages.tryEmit("تم تصفير بيانات صندوق الفرقة بنجاح ($count سجل).")
+            }.onFailure { err ->
+                _messages.tryEmit(err.localizedMessage ?: "تعذّر تصفير بيانات الصندوق.")
+            }
+        }
+    }
+
     fun recordPayment(payment: FundPayment) =
         launchAction("تم تسجيل الدفعة في صندوق الفرقة وتوثيقها") { actor ->
             repository.recordFundPayment(payment, actor)

@@ -33,11 +33,16 @@ import androidx.compose.material.icons.rounded.Restore
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.SystemUpdate
+import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExposedDropdownMenuBox
+import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -50,12 +55,15 @@ import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.window.DialogProperties
+import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -104,9 +112,19 @@ import com.example.ui.theme.StatusExcused
 import com.example.ui.theme.StatusPending
 import com.example.ui.theme.StatusPresent
 
+import com.example.data.repository.ScoutsRepository
+
+private enum class GroupResetKind(val title: String, val confirmLabel: String) {
+    ACTIVITIES("حذف جميع نشاطات الفرقة", "متابعة لحذف النشاطات"),
+    FUND("حذف جميع بيانات صندوق الفرقة", "متابعة لحذف بيانات الصندوق")
+}
+
+private data class PendingGroupReset(val groupId: String, val groupName: String, val kind: GroupResetKind, val countSummary: String)
+
 @Composable
 fun AdminScreen(
     user: UserAccount,
+    activeGroupId: String,
     isDarkMode: Boolean,
     settings: AppSettings?,
     users: List<UserAccount>,
@@ -131,6 +149,8 @@ fun AdminScreen(
     onDeleteAuthorizedEmail: (emailKey: String) -> Unit,
     onUpdateSettings: (AppSettings) -> Unit,
     onRestoreBackup: (String) -> Unit,
+    onResetGroupActivities: (String) -> Unit,
+    onResetGroupFund: (String) -> Unit,
     onSignOut: () -> Unit,
     onMessage: (String) -> Unit
 ) {
@@ -142,6 +162,8 @@ fun AdminScreen(
     var editingAuthorizedEmail by remember { mutableStateOf<AuthorizedEmail?>(null) }
     var pendingDeleteAuthorizedEmail by remember { mutableStateOf<AuthorizedEmail?>(null) }
     var pendingRestore by remember { mutableStateOf<Pair<String, ExportUtils.BackupPreview>?>(null) }
+    var pendingResetConfirm by remember { mutableStateOf<PendingGroupReset?>(null) }
+    var pendingResetCountdown by remember { mutableStateOf<PendingGroupReset?>(null) }
     val autoBackups = remember(tabIndex) { ExportUtils.listAutoBackups(context) }
 
     val backupPicker = rememberLauncherForActivityResult(
@@ -205,6 +227,10 @@ fun AdminScreen(
             )
             3 -> SettingsAndBackupTab(
                 user = user,
+                activeGroupId = activeGroupId,
+                activities = activities,
+                payments = payments,
+                expenses = expenses,
                 isDarkMode = isDarkMode,
                 settings = settings,
                 autoBackups = autoBackups,
@@ -253,6 +279,9 @@ fun AdminScreen(
                     } catch (e: Exception) {
                         onMessage("تعذّر فتح النسخة: ${e.localizedMessage}")
                     }
+                },
+                onRequestGroupReset = { reset ->
+                    pendingResetConfirm = reset
                 },
                 onMessage = onMessage,
                 onSignOut = onSignOut
@@ -377,6 +406,107 @@ fun AdminScreen(
             dismissButton = {
                 TextButton(onClick = { pendingRestore = null }) {
                     Text("إلغاء")
+                }
+            }
+        )
+    }
+
+    pendingResetConfirm?.let { target ->
+        AlertDialog(
+            onDismissRequest = { pendingResetConfirm = null },
+            icon = { Icon(Icons.Rounded.Warning, contentDescription = null, tint = StatusAbsent) },
+            title = { Text("تأكيد: ${target.kind.title}") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "الفرقة المستهدفة: ${target.groupName}",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        "سيتم حذف: ${target.countSummary} نهائياً. لن تتأثر أي بيانات تخص الفرق الأخرى أو الأفراد.",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    Text(
+                        "يُنصح بأخذ نسخة احتياطية قبل المتابعة. بعد الضغط على متابعة سيبدأ عد تنازلي لمدة 5 ثوانٍ مع إمكانية الإلغاء.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = StatusAbsent
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        pendingResetCountdown = target
+                        pendingResetConfirm = null
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = StatusAbsent),
+                    modifier = Modifier.testTag("confirm_group_reset_step1_button")
+                ) {
+                    Text(target.kind.confirmLabel)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingResetConfirm = null }) { Text("إلغاء") }
+            }
+        )
+    }
+
+    pendingResetCountdown?.let { target ->
+        var secondsLeft by remember(target) { mutableIntStateOf(5) }
+        LaunchedEffect(target) {
+            for (sec in 5 downTo 1) {
+                secondsLeft = sec
+                delay(1000L)
+            }
+            pendingResetCountdown = null
+            when (target.kind) {
+                GroupResetKind.ACTIVITIES -> onResetGroupActivities(target.groupId)
+                GroupResetKind.FUND -> onResetGroupFund(target.groupId)
+            }
+        }
+        AlertDialog(
+            onDismissRequest = { pendingResetCountdown = null },
+            properties = DialogProperties(dismissOnClickOutside = false, dismissOnBackPress = true),
+            icon = { Icon(Icons.Rounded.Warning, contentDescription = null, tint = StatusAbsent) },
+            title = { Text("جاري تنفيذ التصفير...") },
+            text = {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        "${target.kind.title} — ${target.groupName}",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        "$secondsLeft",
+                        style = MaterialTheme.typography.displayMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = StatusAbsent,
+                        modifier = Modifier.testTag("group_reset_countdown_seconds")
+                    )
+                    Text(
+                        "ثوانٍ متبقية قبل الحذف النهائي. اضغط إلغاء للتراجع الفوري.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        pendingResetCountdown = null
+                        onMessage("تم إلغاء عملية التصفير بنجاح ولم يُحذف أي شيء.")
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("cancel_group_reset_countdown_button")
+                ) {
+                    Text("إلغاء الحذف")
                 }
             }
         )
@@ -641,9 +771,14 @@ private fun UsersTab(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun SettingsAndBackupTab(
     user: UserAccount,
+    activeGroupId: String,
+    activities: List<ScoutActivity>,
+    payments: List<FundPayment>,
+    expenses: List<FundExpense>,
     isDarkMode: Boolean,
     settings: AppSettings?,
     autoBackups: List<File>,
@@ -653,10 +788,21 @@ private fun SettingsAndBackupTab(
     onPickRestoreFile: () -> Unit,
     onShareAutoBackup: (File) -> Unit,
     onRestoreAutoBackup: (File) -> Unit,
+    onRequestGroupReset: (PendingGroupReset) -> Unit,
     onMessage: (String) -> Unit,
     onSignOut: () -> Unit
 ) {
     val isSupervisor = user.parsedRole == UserRole.GENERAL_SUPERVISOR
+    val canResetGroup = user.parsedRole.canManageScouts
+    var selectedResetGroupId by remember(activeGroupId, user.groupId, user.parsedRole) {
+        val initial = if (user.parsedRole.canViewAllGroups) {
+            activeGroupId.ifBlank { PRESEEDED_GROUPS.first().id }
+        } else {
+            user.groupId.ifBlank { activeGroupId }
+        }
+        mutableStateOf(initial)
+    }
+    var resetGroupExpanded by remember { mutableStateOf(false) }
     var orgName by remember(settings?.orgName) { mutableStateOf(settings?.orgName ?: ORG_NAME_AR) }
     var motto by remember(settings?.motto) { mutableStateOf(settings?.motto ?: ORG_MOTTO_AR) }
     var defaultFee by remember(settings?.defaultMonthlyFeeIqd) { mutableStateOf((settings?.defaultMonthlyFeeIqd ?: 5000L).toString()) }
@@ -881,6 +1027,131 @@ private fun SettingsAndBackupTab(
                                     }
                                 }
                             }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (canResetGroup && selectedResetGroupId.isNotBlank()) {
+            item {
+                val targetName = ScoutsRepository.groupDisplayName(selectedResetGroupId)
+                val targetActivitiesCount = activities.count { it.groupId == selectedResetGroupId }
+                val targetPaymentsCount = payments.count { it.groupId == selectedResetGroupId }
+                val targetExpensesCount = expenses.count { it.groupId == selectedResetGroupId }
+
+                Card(
+                    shape = RoundedCornerShape(18.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    border = BorderStroke(1.dp, StatusAbsent.copy(alpha = 0.45f))
+                ) {
+                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Rounded.Warning, contentDescription = "تصفير الفرقة", tint = StatusAbsent)
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                "تصفير الفرقة (منطقة خطرة)",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = StatusAbsent
+                            )
+                        }
+                        Text(
+                            "متاح فقط للمشرف العام، قائد الفئة، وقائد الفرقة (لفرقته فقط). لا يتأثر أي شيء يخص الفرق الأخرى.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        if (user.parsedRole.canViewAllGroups) {
+                            ExposedDropdownMenuBox(
+                                expanded = resetGroupExpanded,
+                                onExpandedChange = { resetGroupExpanded = !resetGroupExpanded }
+                            ) {
+                                OutlinedTextField(
+                                    value = targetName,
+                                    onValueChange = {},
+                                    readOnly = true,
+                                    label = { Text("الفرقة المستهدفة") },
+                                    trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = resetGroupExpanded) },
+                                    modifier = Modifier
+                                        .menuAnchor()
+                                        .fillMaxWidth()
+                                        .testTag("reset_target_group_dropdown")
+                                )
+                                ExposedDropdownMenu(
+                                    expanded = resetGroupExpanded,
+                                    onDismissRequest = { resetGroupExpanded = false }
+                                ) {
+                                    PRESEEDED_GROUPS.forEach { g ->
+                                        DropdownMenuItem(
+                                            text = { Text(g.name) },
+                                            onClick = {
+                                                selectedResetGroupId = g.id
+                                                resetGroupExpanded = false
+                                            }
+                                        )
+                                    }
+                                }
+                            }
+                        } else {
+                            OutlinedTextField(
+                                value = targetName,
+                                onValueChange = {},
+                                readOnly = true,
+                                enabled = false,
+                                label = { Text("فرقتك") },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                        Text(
+                            "الحالي في الفرقة: $targetActivitiesCount نشاط  •  $targetPaymentsCount دفعة  •  $targetExpensesCount مصروف",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        OutlinedButton(
+                            onClick = {
+                                onRequestGroupReset(
+                                    PendingGroupReset(
+                                        groupId = selectedResetGroupId,
+                                        groupName = targetName,
+                                        kind = GroupResetKind.ACTIVITIES,
+                                        countSummary = "$targetActivitiesCount نشاط (مع جلسات وسجلات الحضور المرتبطة بها فقط)"
+                                    )
+                                )
+                            },
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = StatusAbsent),
+                            border = BorderStroke(1.dp, StatusAbsent.copy(alpha = 0.65f)),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("reset_group_activities_button")
+                        ) {
+                            Icon(Icons.Rounded.Delete, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("حذف جميع نشاطات الفرقة")
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                onRequestGroupReset(
+                                    PendingGroupReset(
+                                        groupId = selectedResetGroupId,
+                                        groupName = targetName,
+                                        kind = GroupResetKind.FUND,
+                                        countSummary = "$targetPaymentsCount دفعة و$targetExpensesCount مصروف في صندوق الفرقة"
+                                    )
+                                )
+                            },
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = StatusAbsent),
+                            border = BorderStroke(1.dp, StatusAbsent.copy(alpha = 0.65f)),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("reset_group_fund_button")
+                        ) {
+                            Icon(Icons.Rounded.Delete, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("حذف جميع بيانات صندوق الفرقة")
                         }
                     }
                 }

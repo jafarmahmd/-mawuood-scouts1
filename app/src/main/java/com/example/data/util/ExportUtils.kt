@@ -46,80 +46,7 @@ object ExportUtils {
         context: Context,
         report: MonthlyReport,
         periodTitle: String
-    ): File {
-        val pdfDocument = PdfDocument()
-        val pageInfo = PdfDocument.PageInfo.Builder(595, 842, 1).create()
-        val page = pdfDocument.startPage(pageInfo)
-        val canvas = page.canvas
-
-        val headerPaint = Paint().apply {
-            color = Color.rgb(14, 90, 54)
-            style = Paint.Style.FILL
-        }
-        canvas.drawRect(0f, 0f, 595f, 110f, headerPaint)
-
-        val whiteTitle = TextPaint().apply {
-            color = Color.WHITE
-            textSize = 20f
-            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-            isAntiAlias = true
-        }
-        val whiteSub = TextPaint().apply {
-            color = Color.rgb(220, 242, 229)
-            textSize = 13f
-            isAntiAlias = true
-        }
-
-        drawRtlText(canvas, ORG_NAME_AR, whiteTitle, 535, 30f, 22f)
-        drawRtlText(canvas, "تقرير: ${report.groupName} — $periodTitle", whiteSub, 535, 30f, 64f)
-
-        val bodyPaint = TextPaint().apply {
-            color = Color.rgb(15, 31, 22)
-            textSize = 13f
-            isAntiAlias = true
-        }
-        val sectionPaint = TextPaint().apply {
-            color = Color.rgb(14, 90, 54)
-            textSize = 15f
-            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-            isAntiAlias = true
-        }
-
-        var y = 135f
-        val lines = listOf(
-            "SECTION" to "ملخص الأفراد والكشافين",
-            "ITEM" to "إجمالي الكشافين: ${report.totalScouts}   |   النشطون: ${report.activeScouts}   |   المؤرشفون: ${report.archivedScouts}",
-            "SECTION" to "ملخص الحضور والالتزام",
-            "ITEM" to "عدد الاجتماعات: ${report.totalMeetings}   |   نسبة الحضور: ${"%.1f".format(report.attendanceRate)}%",
-            "SECTION" to "ملخص الأنشطة الكشفية",
-            "ITEM" to "إجمالي الأنشطة المسجلة: ${report.totalActivities}",
-            "SECTION" to "الملخص المالي لصندوق الفرقة (د.ع)",
-            "ITEM" to "إجمالي الإيرادات: ${FormatUtils.formatIqd(report.totalIncomeIqd)}",
-            "ITEM" to "إجمالي المصروفات: ${FormatUtils.formatIqd(report.totalExpenseIqd)}",
-            "ITEM" to "الرصيد النهائي: ${FormatUtils.formatIqd(report.balanceIqd)}",
-            "ITEM" to "المسددون: ${report.paidCount}   |   غير المسددين: ${report.unpaidCount}",
-            "SECTION" to "بيانات الاعتماد",
-            "ITEM" to "أُصدر بواسطة: ${report.generatedByName}",
-            "ITEM" to "تاريخ الإصدار: ${FormatUtils.todayIso()}"
-        )
-
-        lines.forEach { (kind, text) ->
-            if (kind == "SECTION") {
-                y += 14f
-                drawRtlText(canvas, text, sectionPaint, 535, 30f, y)
-                y += 28f
-            } else {
-                drawRtlText(canvas, text, bodyPaint, 535, 30f, y)
-                y += 24f
-            }
-        }
-
-        pdfDocument.finishPage(page)
-        val file = File(exportsDir(context), "report_${FormatUtils.sanitizeId(report.groupId)}_${report.year}_${report.month}.pdf")
-        FileOutputStream(file).use { pdfDocument.writeTo(it) }
-        pdfDocument.close()
-        return file
-    }
+    ): File = PdfExportUtils.exportMonthlySummaryPdf(context, report, periodTitle)
 
     private fun drawRtlText(
         canvas: android.graphics.Canvas,
@@ -196,6 +123,8 @@ object ExportUtils {
                         put("groupId", s.groupId)
                         put("groupName", s.groupName)
                         put("scoutLevel", s.scoutLevel)
+                        put("responsibility", s.responsibility)
+                        put("experienceLevel", s.experienceLevel)
                         put("categoryId", s.categoryId)
                         put("specialty", s.specialty)
                         put("notes", s.notes)
@@ -260,6 +189,7 @@ object ExportUtils {
                         put("participantNames", JSONArray(a.participantNames))
                         put("status", a.status)
                         put("phase", a.phase)
+                        put("plannedMonth", a.plannedMonth)
                         put("categoryId", a.categoryId)
                         put("linkedSessionId", a.linkedSessionId)
                         put("presentCount", a.presentCount)

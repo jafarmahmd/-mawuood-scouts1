@@ -193,6 +193,8 @@ service cloud.firestore {
              isOptionalString(data, 'specialty', 120) &&
              isOptionalString(data, 'notes', 1000) &&
               isOptionalString(data, 'photoUrl', 500) &&
+              (!('responsibility' in data) || data.responsibility in ['', 'first_corporal', 'patrol_leader', 'quartermaster', 'treasurer', 'activities_officer', 'media_officer']) &&
+              (!('experienceLevel' in data) || data.experienceLevel in ['', 'new', 'experienced']) &&
               isOptionalCategory(data) &&
               isOptionalStringList(data, 'previousGroups', 30) &&
               isOptionalStringList(data, 'previousLevels', 30) &&
@@ -256,6 +258,7 @@ service cloud.firestore {
              isOptionalStringList(data, 'participantNames', 500) &&
              isOptionalStringList(data, 'photoUrls', 10) &&
              (!('phase' in data) || data.phase in ['planning', 'active', 'completed', 'cancelled']) &&
+             isOptionalIntRange(data, 'plannedMonth', 0, 12) &&
              isOptionalCategory(data) &&
              isOptionalString(data, 'linkedSessionId', 128) &&
              isOptionalIntRange(data, 'presentCount', 0, 2000) &&
@@ -448,7 +451,7 @@ service cloud.firestore {
       allow create: if isSignedIn() && isValidId(scoutId) &&
                        incoming().createdBy == request.auth.uid &&
                        incoming().keys().hasAll(['scoutCode', 'fullName', 'birthDate', 'joinDate', 'groupId', 'groupName', 'scoutLevel', 'status', 'createdBy', 'createdByName', 'version', 'createdAt', 'updatedAt']) &&
-                       incoming().keys().hasOnly(['scoutCode', 'fullName', 'birthDate', 'phone', 'guardianName', 'guardianPhone', 'joinDate', 'groupId', 'groupName', 'scoutLevel', 'specialty', 'notes', 'photoUrl', 'status', 'categoryId', 'previousGroups', 'previousLevels', 'transferDates', 'createdBy', 'createdByName', 'version', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['scoutCode', 'fullName', 'birthDate', 'phone', 'guardianName', 'guardianPhone', 'joinDate', 'groupId', 'groupName', 'scoutLevel', 'responsibility', 'experienceLevel', 'specialty', 'notes', 'photoUrl', 'status', 'categoryId', 'previousGroups', 'previousLevels', 'transferDates', 'createdBy', 'createdByName', 'version', 'createdAt', 'updatedAt']) &&
                        isValidScout(incoming()) &&
                        canManageGroup(incoming().groupId);
 
@@ -462,8 +465,9 @@ service cloud.firestore {
                        ) &&
                        incoming().diff(existing()).affectedKeys().hasOnly([
                          'fullName', 'birthDate', 'phone', 'guardianName', 'guardianPhone',
-                         'joinDate', 'groupId', 'groupName', 'scoutLevel', 'specialty', 'notes',
-                         'photoUrl', 'status', 'categoryId', 'previousGroups', 'previousLevels', 'transferDates',
+                         'joinDate', 'groupId', 'groupName', 'scoutLevel', 'responsibility', 'experienceLevel',
+                         'specialty', 'notes', 'photoUrl', 'status', 'categoryId',
+                         'previousGroups', 'previousLevels', 'transferDates',
                          'version', 'updatedAt'
                        ]);
 
@@ -527,7 +531,7 @@ service cloud.firestore {
 
       allow create: if isSignedIn() && isValidId(activityId) &&
                        incoming().createdBy == request.auth.uid &&
-                       incoming().keys().hasOnly(['groupId', 'activityType', 'title', 'location', 'activityDate', 'startTime', 'endTime', 'description', 'notes', 'participantIds', 'participantNames', 'photoUrls', 'status', 'phase', 'categoryId', 'linkedSessionId', 'presentCount', 'absentCount', 'excusedCount', 'pdfReportUrl', 'pdfReportTitle', 'createdBy', 'createdByName', 'version', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['groupId', 'activityType', 'title', 'location', 'activityDate', 'startTime', 'endTime', 'description', 'notes', 'participantIds', 'participantNames', 'photoUrls', 'status', 'phase', 'plannedMonth', 'categoryId', 'linkedSessionId', 'presentCount', 'absentCount', 'excusedCount', 'pdfReportUrl', 'pdfReportTitle', 'createdBy', 'createdByName', 'version', 'createdAt', 'updatedAt']) &&
                        isValidActivity(incoming()) &&
                        isMemberOfGroup(incoming().groupId);
 
@@ -542,7 +546,7 @@ service cloud.firestore {
                        incoming().diff(existing()).affectedKeys().hasOnly([
                          'activityType', 'title', 'location', 'activityDate', 'startTime', 'endTime',
                          'description', 'notes', 'participantIds', 'participantNames', 'photoUrls',
-                         'status', 'phase', 'categoryId', 'linkedSessionId', 'presentCount', 'absentCount',
+                         'status', 'phase', 'plannedMonth', 'categoryId', 'linkedSessionId', 'presentCount', 'absentCount',
                          'excusedCount', 'pdfReportUrl', 'pdfReportTitle', 'version', 'updatedAt'
                        ]);
 
@@ -572,10 +576,10 @@ service cloud.firestore {
                           incoming().diff(existing()).affectedKeys().hasOnly(['notes', 'status', 'voided', 'voidReason', 'pdfReportUrl', 'updatedAt']))
                        );
 
-      allow delete: if isGeneralSupervisor() && isValidId(paymentId) && existing().voided == true;
+      allow delete: if isValidId(paymentId) && canManageGroup(existing().groupId);
     }
 
-    // --- 8. fundExpenses (Audited void/soft-delete; supervisor hard-delete ONLY on already-voided entries; no GROUP_ADMIN access) ---
+    // --- 8. fundExpenses (Audited void/soft-delete; group reset delete by supervisor/category/own group leader; no GROUP_ADMIN access) ---
     match /fundExpenses/{expenseId} {
       allow get: if isSignedIn() && isValidId(expenseId) && canManageGroup(existing().groupId);
       allow list: if isSignedIn() && (canViewAllGroups() || (isApproved() && myRole() == 'GROUP_LEADER' && resource.data.groupId == myGroupId()));
@@ -597,7 +601,7 @@ service cloud.firestore {
                           incoming().diff(existing()).affectedKeys().hasOnly(['notes', 'voided', 'voidReason', 'pdfReportUrl', 'pdfReportTitle', 'updatedAt']))
                        );
 
-      allow delete: if isGeneralSupervisor() && isValidId(expenseId) && existing().voided == true;
+      allow delete: if isValidId(expenseId) && canManageGroup(existing().groupId);
     }
 
     // --- 9. monthlyReports ---

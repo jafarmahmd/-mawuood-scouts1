@@ -500,6 +500,8 @@ class ScoutsRepository(
                 "groupId" to scout.groupId,
                 "groupName" to groupDisplayName(scout.groupId),
                 "scoutLevel" to scout.scoutLevel,
+                "responsibility" to scout.parsedResponsibility.raw,
+                "experienceLevel" to scout.parsedExperience.raw,
                 "categoryId" to ScoutCategory.SCOUT.raw,
                 "specialty" to scout.specialty.trim(),
                 "notes" to scout.notes.trim(),
@@ -611,6 +613,8 @@ class ScoutsRepository(
                     "groupId" to updated.groupId,
                     "groupName" to groupDisplayName(updated.groupId),
                     "scoutLevel" to updated.scoutLevel,
+                    "responsibility" to updated.parsedResponsibility.raw,
+                    "experienceLevel" to updated.parsedExperience.raw,
                     "specialty" to updated.specialty.trim(),
                     "notes" to updated.notes.trim(),
                     "photoUrl" to updated.photoUrl.trim(),
@@ -908,6 +912,8 @@ class ScoutsRepository(
                         "participantNames" to activity.participantNames.take(500),
                         "photoUrls" to activity.photoUrls.take(10),
                         "status" to "active",
+                        "phase" to activity.phase.ifBlank { "active" },
+                        "plannedMonth" to activity.plannedMonth.coerceIn(0L, 12L),
                         "createdBy" to uid,
                         "createdByName" to actor.displayName.ifBlank { "قائد" },
                         "version" to 1,
@@ -948,6 +954,7 @@ class ScoutsRepository(
                         "photoUrls" to activity.photoUrls.take(10),
                         "status" to activity.status,
                         "phase" to activity.phase.ifBlank { "active" },
+                        "plannedMonth" to activity.plannedMonth.coerceIn(0L, 12L),
                         "pdfReportUrl" to activity.pdfReportUrl.trim().take(500),
                         "pdfReportTitle" to activity.pdfReportTitle.trim().take(160),
                         "version" to remoteVersion + 1L,
@@ -997,6 +1004,108 @@ class ScoutsRepository(
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.DELETE, "activities/${activity.id}")
+            Result.failure(e)
+        }
+    }
+
+    private fun ensureCanResetGroup(groupId: String, actor: UserAccount) {
+        val allowed = actor.parsedRole.canViewAllGroups ||
+            (actor.parsedRole == UserRole.GROUP_LEADER && actor.groupId == groupId)
+        if (!allowed) {
+            throw SecurityException("ليس لديك صلاحية تصفير هذه الفرقة.")
+        }
+        if (groupId.isBlank()) {
+            throw IllegalArgumentException("معرّف الفرقة غير صالح.")
+        }
+    }
+
+    private suspend fun deleteDocumentRefsInChunks(refs: List<com.google.firebase.firestore.DocumentReference>) {
+        refs.chunked(400).forEach { chunk ->
+            val batch = db.batch()
+            chunk.forEach { batch.delete(it) }
+            batch.commit().await()
+        }
+    }
+
+    /** Deletes ALL activities (and activity-linked attendance sessions/records) strictly for the given groupId. */
+    suspend fun resetGroupActivities(groupId: String, actor: UserAccount): Result<Int> {
+        return try {
+            requireUserId()
+            ensureCanResetGroup(groupId, actor)
+            val activitiesSnap = db.collection("activities").whereEqualTo("groupId", groupId).get().await()
+            val sessionsSnap = db.collection("attendanceSessions").whereEqualTo("groupId", groupId).get().await()
+            val recordsSnap = db.collection("attendanceRecords").whereEqualTo("groupId", groupId).get().await()
+
+            val activitySessionIds = activitiesSnap.documents
+                .mapNotNull { it.getString("linkedSessionId")?.takeIf(String::isNotBlank) }
+                .toSet()
+            val sessionsToDelete = sessionsSnap.documents.filter { doc ->
+                doc.id in activitySessionIds ||
+                    doc.getString("sessionType") == "activity" ||
+                    !doc.getString("activityId").isNullOrBlank()
+            }
+            val sessionIdSet = sessionsToDelete.map { it.id }.toSet()
+            val recordsToDelete = recordsSnap.documents.filter { doc ->
+                doc.getString("sessionId") in sessionIdSet || !doc.getString("activityId").isNullOrBlank()
+            }
+
+            val refs = activitiesSnap.documents.map { it.reference } +
+                sessionsToDelete.map { it.reference } +
+                recordsToDelete.map { it.reference }
+            deleteDocumentRefsInChunks(refs)
+
+            val deletedActivitiesCount = activitiesSnap.size()
+            writeAuditLog(
+                actor, groupId, groupDisplayName(groupId),
+                "groupReset", "activities_$groupId", "تصفير جميع نشاطات الفرقة",
+                "نشاطات: $deletedActivitiesCount، جلسات مرتبطة: ${sessionsToDelete.size}، سجلات: ${recordsToDelete.size}",
+                "تم حذف جميع نشاطات الفرقة فقط دون التأثير على الفرق الأخرى"
+            )
+            emitNotification(
+                groupId,
+                "تصفير نشاطات ${groupDisplayName(groupId)}",
+                "تم حذف $deletedActivitiesCount نشاط مع سجلات الحضور المرتبطة بالأنشطة بواسطة ${actor.displayName.ifBlank { "قائد" }}.",
+                "reset",
+                listOf(UserRole.GENERAL_SUPERVISOR.name, UserRole.CATEGORY_LEADER.name, UserRole.GROUP_LEADER.name)
+            )
+            Result.success(deletedActivitiesCount)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, "activities?groupId=$groupId")
+            Result.failure(e)
+        }
+    }
+
+    /** Deletes ALL fundPayments and fundExpenses strictly for the given groupId. */
+    suspend fun resetGroupFund(groupId: String, actor: UserAccount): Result<Int> {
+        return try {
+            requireUserId()
+            ensureCanResetGroup(groupId, actor)
+            val paymentsSnap = db.collection("fundPayments").whereEqualTo("groupId", groupId).get().await()
+            val expensesSnap = db.collection("fundExpenses").whereEqualTo("groupId", groupId).get().await()
+            val refs = paymentsSnap.documents.map { it.reference } + expensesSnap.documents.map { it.reference }
+            deleteDocumentRefsInChunks(refs)
+
+            val totalDeleted = paymentsSnap.size() + expensesSnap.size()
+            writeAuditLog(
+                actor, groupId, groupDisplayName(groupId),
+                "groupReset", "fund_$groupId", "تصفير جميع بيانات صندوق الفرقة",
+                "اشتراكات: ${paymentsSnap.size()}، مصروفات: ${expensesSnap.size()}",
+                "تم حذف جميع بيانات صندوق الفرقة فقط دون التأثير على الفرق الأخرى"
+            )
+            emitNotification(
+                groupId,
+                "تصفير صندوق ${groupDisplayName(groupId)}",
+                "تم حذف ${paymentsSnap.size()} اشتراك و${expensesSnap.size()} مصروف بواسطة ${actor.displayName.ifBlank { "قائد" }}.",
+                "reset",
+                listOf(UserRole.GENERAL_SUPERVISOR.name, UserRole.CATEGORY_LEADER.name, UserRole.GROUP_LEADER.name)
+            )
+            Result.success(totalDeleted)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, "fund?groupId=$groupId")
             Result.failure(e)
         }
     }
@@ -1431,6 +1540,12 @@ class ScoutsRepository(
                             "groupId" to gid,
                             "groupName" to groupDisplayName(gid),
                             "scoutLevel" to "SCOUT",
+                            "responsibility" to o.optString("responsibility").takeIf {
+                                it in listOf("", "first_corporal", "patrol_leader", "quartermaster", "treasurer", "activities_officer", "media_officer")
+                            }.orEmpty(),
+                            "experienceLevel" to o.optString("experienceLevel").takeIf {
+                                it in listOf("new", "experienced")
+                            }.orEmpty().ifBlank { "new" },
                             "categoryId" to ScoutCategory.SCOUT.raw,
                             "specialty" to o.optString("specialty").trim().take(120),
                             "notes" to o.optString("notes").trim().take(1000),
@@ -1541,6 +1656,7 @@ class ScoutsRepository(
                             "photoUrls" to emptyList<String>(),
                             "status" to status,
                             "phase" to o.optString("phase").takeIf { it in listOf("planning", "active", "completed", "cancelled") }.orEmpty().ifBlank { "active" },
+                            "plannedMonth" to o.optInt("plannedMonth", 0).coerceIn(0, 12),
                             "categoryId" to ScoutCategory.SCOUT.raw,
                             "linkedSessionId" to o.optString("linkedSessionId").trim().take(128),
                             "presentCount" to o.optInt("presentCount", 0).coerceIn(0, 2000),

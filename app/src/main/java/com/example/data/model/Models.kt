@@ -54,6 +54,34 @@ enum class ScoutLevel(val arabicLabel: String) {
     }
 }
 
+enum class ScoutResponsibility(val raw: String, val arabicLabel: String) {
+    NONE("", "بدون مسؤولية"),
+    FIRST_CORPORAL("first_corporal", "عريف أول"),
+    PATROL_LEADER("patrol_leader", "عريف طليعة"),
+    QUARTERMASTER("quartermaster", "مسؤول الميرة"),
+    TREASURER("treasurer", "مسؤول الصندوق"),
+    ACTIVITIES_OFFICER("activities_officer", "مسؤول النشاطات"),
+    MEDIA_OFFICER("media_officer", "مسؤول إعلام الفرقة");
+
+    companion object {
+        fun fromRaw(raw: String?): ScoutResponsibility =
+            entries.firstOrNull { it.raw == raw } ?: NONE
+
+        val selectable: List<ScoutResponsibility>
+            get() = entries.filter { it != NONE }
+    }
+}
+
+enum class ScoutExperience(val raw: String, val arabicLabel: String) {
+    NEW("new", "جديد"),
+    EXPERIENCED("experienced", "متمرس");
+
+    companion object {
+        fun fromRaw(raw: String?): ScoutExperience =
+            entries.firstOrNull { it.raw == raw } ?: NEW
+    }
+}
+
 enum class AttendanceStatus(val raw: String, val arabicLabel: String) {
     PRESENT("present", "حاضر"),
     ABSENT("absent", "غائب"),
@@ -250,6 +278,8 @@ data class Scout(
     val groupId: String = "",
     val groupName: String = "",
     val scoutLevel: String = ScoutLevel.SCOUT.name,
+    val responsibility: String = ScoutResponsibility.NONE.raw,
+    val experienceLevel: String = ScoutExperience.NEW.raw,
     val specialty: String = "",
     val notes: String = "",
     val photoUrl: String = "",
@@ -265,6 +295,8 @@ data class Scout(
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
     val parsedLevel: ScoutLevel get() = ScoutLevel.fromRaw(scoutLevel)
+    val parsedResponsibility: ScoutResponsibility get() = ScoutResponsibility.fromRaw(responsibility)
+    val parsedExperience: ScoutExperience get() = ScoutExperience.fromRaw(experienceLevel)
     val archived: Boolean get() = status == "archived"
 }
 
@@ -339,6 +371,7 @@ data class ScoutActivity(
     val photoUrls: List<String> = emptyList(),
     val status: String = "active",
     val phase: String = ActivityPhase.ACTIVE.raw,
+    val plannedMonth: Long = 0L, // 0 = unset/derive from activityDate, 1..12 = explicit planned month
     val categoryId: String = ScoutCategory.SCOUT.raw,
     val linkedSessionId: String = "",
     val presentCount: Long = 0L,
@@ -354,6 +387,14 @@ data class ScoutActivity(
 ) {
     val archived: Boolean get() = status == "archived"
     val parsedPhase: ActivityPhase get() = ActivityPhase.fromRaw(phase)
+    val effectiveMonth: Int
+        get() = if (plannedMonth in 1L..12L) {
+            plannedMonth.toInt()
+        } else {
+            activityDate.split("-").getOrNull(1)?.toIntOrNull()?.takeIf { it in 1..12 } ?: 0
+        }
+    val effectiveYear: Int
+        get() = activityDate.split("-").getOrNull(0)?.toIntOrNull()?.takeIf { it in 2020..2100 } ?: 0
     val totalAttendanceMarked: Long get() = presentCount + absentCount + excusedCount
     val attendanceRate: Double
         get() = if (totalAttendanceMarked > 0) (presentCount * 100.0) / totalAttendanceMarked else 0.0

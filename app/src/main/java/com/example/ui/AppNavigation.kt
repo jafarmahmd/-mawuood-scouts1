@@ -631,6 +631,7 @@ private fun AuthenticatedAppShell(
                                         activeGroupId = activeGroupId,
                                         scouts = scouts,
                                         sessions = sessions,
+                                        attendanceRecords = records,
                                         activities = activities,
                                         payments = payments,
                                         expenses = expenses,
@@ -640,6 +641,7 @@ private fun AuthenticatedAppShell(
                                     )
                                     AppTab.ADMIN -> AdminScreen(
                                         user = account,
+                                        activeGroupId = activeGroupId,
                                         isDarkMode = isDarkMode,
                                         settings = settings,
                                         users = users,
@@ -664,6 +666,8 @@ private fun AuthenticatedAppShell(
                                         onDeleteAuthorizedEmail = viewModel::deleteAuthorizedEmail,
                                         onUpdateSettings = viewModel::updateSettings,
                                         onRestoreBackup = viewModel::restoreBackupJson,
+                                        onResetGroupActivities = viewModel::resetGroupActivities,
+                                        onResetGroupFund = viewModel::resetGroupFund,
                                         onSignOut = handleSignOut,
                                         onMessage = viewModel::emitMessage
                                     )
