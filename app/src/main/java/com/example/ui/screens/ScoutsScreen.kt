@@ -31,13 +31,19 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AddAPhoto
 import androidx.compose.material.icons.rounded.Archive
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.People
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Phone
+import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.Unarchive
+import androidx.compose.material.icons.rounded.WorkspacePremium
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -66,25 +72,33 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
+import com.example.data.model.ActivityEvaluation
 import com.example.data.model.AttendanceRecord
+import com.example.data.model.CareerEvent
 import com.example.data.model.FundPayment
 import com.example.data.model.PRESEEDED_GROUPS
 import com.example.data.model.Scout
 import com.example.data.model.ScoutActivity
+import com.example.data.model.ScoutBadge
+import com.example.data.model.ScoutEvaluation
 import com.example.data.model.ScoutLevel
 import com.example.data.model.UserAccount
+import com.example.data.util.ExportUtils
 import com.example.data.util.FormatUtils
+import com.example.data.util.PdfExportUtils
 import com.example.ui.components.EmptyStateView
 import com.example.ui.components.StatusPill
 import com.example.ui.theme.ScoutGold
 import com.example.ui.theme.ScoutGreenPrimary
 import com.example.ui.theme.StatusAbsent
 import com.example.ui.theme.StatusExcused
+import com.example.ui.theme.StatusPending
 import com.example.ui.theme.StatusPresent
 
 @Composable
@@ -95,15 +109,25 @@ fun ScoutsScreen(
     attendanceRecords: List<AttendanceRecord>,
     payments: List<FundPayment>,
     activities: List<ScoutActivity>,
+    badges: List<ScoutBadge>,
+    evaluations: List<ScoutEvaluation>,
+    careerEvents: List<CareerEvent>,
     onAddScout: (Scout) -> Unit,
-    onUpdateScout: (existing: Scout, updated: Scout) -> Unit
+    onUpdateScout: (existing: Scout, updated: Scout) -> Unit,
+    onDeleteScout: (Scout) -> Unit,
+    onAddCareerEvent: (CareerEvent) -> Unit,
+    onDeleteCareerEvent: (CareerEvent) -> Unit,
+    onMessage: (String) -> Unit
 ) {
+    val context = LocalContext.current
     var searchQuery by remember { mutableStateOf("") }
     var showArchived by remember { mutableStateOf(false) }
     var showEditor by remember { mutableStateOf(false) }
     var editingScout by remember { mutableStateOf<Scout?>(null) }
     var viewingScout by remember { mutableStateOf<Scout?>(null) }
     var transferringScout by remember { mutableStateOf<Scout?>(null) }
+    var deletingScout by remember { mutableStateOf<Scout?>(null) }
+    var addingCareerForScout by remember { mutableStateOf<Scout?>(null) }
 
     val filtered = remember(scouts, searchQuery, showArchived) {
         scouts.filter { s ->
@@ -270,12 +294,21 @@ fun ScoutsScreen(
     }
 
     viewingScout?.let { scout ->
+        val sAtt = attendanceRecords.filter { it.scoutId == scout.id }
+        val sPay = payments.filter { it.scoutId == scout.id }
+        val sAct = activities.filter { scout.id in it.participantIds }
+        val sBadges = badges.filter { it.scoutId == scout.id }
+        val sEvals = evaluations.filter { it.scoutId == scout.id }
+        val sCareer = careerEvents.filter { it.scoutId == scout.id }
         ScoutProfileDialog(
             scout = scout,
             user = user,
-            attendance = attendanceRecords.filter { it.scoutId == scout.id },
-            payments = payments.filter { it.scoutId == scout.id },
-            activities = activities.filter { scout.id in it.participantIds },
+            attendance = sAtt,
+            payments = sPay,
+            activities = sAct,
+            badges = sBadges,
+            evaluations = sEvals,
+            careerEvents = sCareer,
             onDismiss = { viewingScout = null },
             onEdit = {
                 viewingScout = null
@@ -290,7 +323,68 @@ fun ScoutsScreen(
             onTransfer = {
                 viewingScout = null
                 transferringScout = scout
+            },
+            onDelete = {
+                viewingScout = null
+                deletingScout = scout
+            },
+            onAddCareerEvent = {
+                addingCareerForScout = scout
+            },
+            onDeleteCareerEvent = onDeleteCareerEvent,
+            onExportPdf = {
+                try {
+                    val file = PdfExportUtils.exportScoutStatementPdf(
+                        context = context,
+                        scout = scout,
+                        payments = sPay,
+                        attendanceRecords = sAtt,
+                        badges = sBadges,
+                        evaluations = sEvals,
+                        careerEvents = sCareer
+                    )
+                    ExportUtils.shareFile(context, file, "application/pdf", "مشاركة كشف حساب الكشاف PDF")
+                } catch (e: Exception) {
+                    onMessage("تعذّر تصدير كشف الحساب: ${e.localizedMessage}")
+                }
             }
+        )
+    }
+
+    addingCareerForScout?.let { scout ->
+        AddCareerEventDialog(
+            scout = scout,
+            onDismiss = { addingCareerForScout = null },
+            onSave = { ev ->
+                onAddCareerEvent(ev)
+                addingCareerForScout = null
+            }
+        )
+    }
+
+    deletingScout?.let { scout ->
+        AlertDialog(
+            onDismissRequest = { deletingScout = null },
+            title = { Text("حذف الكشاف") },
+            text = {
+                Text(
+                    "هل أنت متأكد من حذف الكشاف «${scout.fullName}»؟ سيتم توثيق العملية في سجل التدقيق. يُفضَّل استخدام الأرشفة للحفاظ على تاريخه.",
+                    style = MaterialTheme.typography.bodySmall
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onDeleteScout(scout)
+                        deletingScout = null
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = StatusAbsent),
+                    modifier = Modifier.testTag("confirm_delete_scout_button")
+                ) {
+                    Text("حذف نهائي")
+                }
+            },
+            dismissButton = { TextButton(onClick = { deletingScout = null }) { Text("إلغاء") } }
         )
     }
 
@@ -511,6 +605,7 @@ private fun ScoutEditorDialog(
     )
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ScoutProfileDialog(
     scout: Scout,
@@ -518,14 +613,32 @@ private fun ScoutProfileDialog(
     attendance: List<AttendanceRecord>,
     payments: List<FundPayment>,
     activities: List<ScoutActivity>,
+    badges: List<ScoutBadge>,
+    evaluations: List<ScoutEvaluation>,
+    careerEvents: List<CareerEvent>,
     onDismiss: () -> Unit,
     onEdit: () -> Unit,
     onToggleArchive: () -> Unit,
-    onTransfer: () -> Unit
+    onTransfer: () -> Unit,
+    onDelete: () -> Unit,
+    onAddCareerEvent: () -> Unit,
+    onDeleteCareerEvent: (CareerEvent) -> Unit,
+    onExportPdf: () -> Unit
 ) {
     val age = FormatUtils.calculateAge(scout.birthDate)
-    val presentCount = attendance.count { it.status == "present" }
-    val rate = if (attendance.isNotEmpty()) (presentCount * 100) / attendance.size else 0
+    val meetingAtt = attendance.filter { it.activityId.isBlank() }
+    val activityAtt = attendance.filter { it.activityId.isNotBlank() }
+    val meetingRate = if (meetingAtt.isNotEmpty()) (meetingAtt.count { it.status == "present" } * 100) / meetingAtt.size else 0
+    val activityRate = if (activityAtt.isNotEmpty()) (activityAtt.count { it.status == "present" } * 100) / activityAtt.size else 0
+    val overallRate = if (attendance.isNotEmpty()) (attendance.count { it.status == "present" } * 100) / attendance.size else 0
+
+    val evalRatings = attendance.map { it.parsedRating }.filter { it != ActivityEvaluation.NONE } +
+        evaluations.map { it.parsedRating }.filter { it != ActivityEvaluation.NONE }
+    val goodCount = evalRatings.count { it == ActivityEvaluation.GOOD }
+    val avgCount = evalRatings.count { it == ActivityEvaluation.AVERAGE }
+    val poorCount = evalRatings.count { it == ActivityEvaluation.POOR }
+
+    val activePayments = payments.filter { !it.voided }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -545,45 +658,124 @@ private fun ScoutProfileDialog(
                 modifier = Modifier.verticalScroll(rememberScrollState())
             ) {
                 Text("العمر: $age سنة   |   الميلاد: ${scout.birthDate}", style = MaterialTheme.typography.bodyMedium)
-                Text("تاريخ الانضمام: ${scout.joinDate}   |   المستوى: ${scout.parsedLevel.arabicLabel}", style = MaterialTheme.typography.bodyMedium)
+                Text("تاريخ الانضمام: ${scout.joinDate}   |   الفئة: كشاف", style = MaterialTheme.typography.bodyMedium)
                 if (scout.phone.isNotBlank()) Text("الهاتف: ${scout.phone}", style = MaterialTheme.typography.bodyMedium)
                 if (scout.guardianName.isNotBlank()) Text("ولي الأمر: ${scout.guardianName} (${scout.guardianPhone})", style = MaterialTheme.typography.bodyMedium)
                 if (scout.specialty.isNotBlank()) Text("التخصص: ${scout.specialty}", style = MaterialTheme.typography.bodyMedium)
                 if (scout.notes.isNotBlank()) Text("ملاحظات: ${scout.notes}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
 
                 HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
-                Text("ملخص السجل والأرشيف الكشفي", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
-                Text("• الحضور والغياب: ${attendance.size} اجتماع (نسبة الالتزام $rate%)", style = MaterialTheme.typography.bodySmall)
+                Text("ملخص الترابط والسجل الكشفي", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+                Text("• الحضور العام: ${attendance.size} سجل (نسبة $overallRate%)", style = MaterialTheme.typography.bodySmall)
+                Text("• الاجتماعات المستقلة: ${meetingAtt.size} (نسبة $meetingRate%)  |  الأنشطة: ${activityAtt.size} (نسبة $activityRate%)", style = MaterialTheme.typography.bodySmall)
                 Text("• الأنشطة المشارك فيها: ${activities.size} نشاط", style = MaterialTheme.typography.bodySmall)
-                if (user.parsedRole.canManageFund) {
-                    val paidSum = payments.filter { it.status == "paid" || it.status == "partial" }.sumOf { it.amountIqd }
-                    Text("• الاشتراكات المسددة: ${payments.size} سجل (${FormatUtils.formatIqd(paidSum)})", style = MaterialTheme.typography.bodySmall)
+                if (evalRatings.isNotEmpty()) {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        StatusPill("جيد: $goodCount", StatusPresent)
+                        StatusPill("متوسط: $avgCount", StatusPending)
+                        StatusPill("سيء: $poorCount", StatusAbsent)
+                    }
                 }
+                if (user.parsedRole.canManageFund) {
+                    val paidSum = activePayments.filter { it.status == "paid" || it.status == "partial" }.sumOf { it.amountIqd }
+                    Text("• الاشتراكات المسددة (الفعالة): ${activePayments.size} عملية (${FormatUtils.formatIqd(paidSum)})", style = MaterialTheme.typography.bodySmall)
+                }
+
+                if (badges.isNotEmpty()) {
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Rounded.WorkspacePremium, contentDescription = null, tint = ScoutGold, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("الشارات المكتسبة (${badges.size})", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                    }
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        badges.forEach { b ->
+                            StatusPill(b.badgeTitle, ScoutGold)
+                        }
+                    }
+                }
+
+                HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("المسيرة الكشفية (${careerEvents.size})", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+                    if (user.parsedRole.canManageScouts) {
+                        TextButton(onClick = onAddCareerEvent) {
+                            Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("إضافة حدث")
+                        }
+                    }
+                }
+                if (careerEvents.isEmpty()) {
+                    Text("لا توجد محطات مسجلة بعد.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                } else {
+                    careerEvents.take(8).forEach { ev ->
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("• ${ev.title} (${ev.eventDate})", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium)
+                                if (ev.description.isNotBlank()) {
+                                    Text(ev.description, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                            }
+                            if (user.parsedRole.canManageScouts) {
+                                IconButton(onClick = { onDeleteCareerEvent(ev) }) {
+                                    Icon(Icons.Rounded.Delete, contentDescription = "حذف الحدث", tint = StatusAbsent, modifier = Modifier.size(16.dp))
+                                }
+                            }
+                        }
+                    }
+                }
+
                 if (scout.previousGroups.isNotEmpty()) {
                     Text("• الفرق السابقة: ${scout.previousGroups.joinToString("، ")}", style = MaterialTheme.typography.bodySmall)
                 }
                 if (scout.transferDates.isNotEmpty()) {
                     Text("• سجل النقل: ${scout.transferDates.joinToString(" | ")}", style = MaterialTheme.typography.bodySmall)
                 }
-                if (scout.previousLevels.isNotEmpty()) {
-                    Text("• المستويات السابقة: ${scout.previousLevels.joinToString("، ")}", style = MaterialTheme.typography.bodySmall)
+
+                Spacer(Modifier.height(4.dp))
+                Button(
+                    onClick = onExportPdf,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth().height(48.dp).testTag("scout_statement_pdf_button")
+                ) {
+                    Icon(Icons.Rounded.PictureAsPdf, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("تصدير كشف حساب وملف PDF")
                 }
 
                 if (user.parsedRole.canManageScouts) {
-                    Spacer(Modifier.height(6.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                        OutlinedButton(onClick = onToggleArchive, modifier = Modifier.weight(1f)) {
+                        OutlinedButton(onClick = onToggleArchive, modifier = Modifier.weight(1f).height(48.dp)) {
                             Icon(if (scout.archived) Icons.Rounded.Unarchive else Icons.Rounded.Archive, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(4.dp))
                             Text(if (scout.archived) "استعادة" else "أرشفة", maxLines = 1)
                         }
                         if (user.parsedRole.canViewAllGroups) {
-                            OutlinedButton(onClick = onTransfer, modifier = Modifier.weight(1f)) {
+                            OutlinedButton(onClick = onTransfer, modifier = Modifier.weight(1f).height(48.dp)) {
                                 Icon(Icons.Rounded.SwapHoriz, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(4.dp))
                                 Text("نقل فرقة", maxLines = 1)
                             }
                         }
+                    }
+                    OutlinedButton(
+                        onClick = onDelete,
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = StatusAbsent),
+                        border = BorderStroke(1.dp, StatusAbsent.copy(alpha = 0.6f)),
+                        modifier = Modifier.fillMaxWidth().height(48.dp).testTag("delete_scout_button")
+                    ) {
+                        Icon(Icons.Rounded.Delete, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("حذف الكشاف")
                     }
                 }
             }
@@ -596,6 +788,51 @@ private fun ScoutProfileDialog(
             }
         },
         dismissButton = { if (user.parsedRole.canManageScouts) TextButton(onClick = onDismiss) { Text("إغلاق") } }
+    )
+}
+
+@Composable
+private fun AddCareerEventDialog(
+    scout: Scout,
+    onDismiss: () -> Unit,
+    onSave: (CareerEvent) -> Unit
+) {
+    var title by remember { mutableStateOf("") }
+    var description by remember { mutableStateOf("") }
+    var eventDate by remember { mutableStateOf(FormatUtils.todayIso()) }
+    var error by remember { mutableStateOf<String?>(null) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("إضافة محطة للمسيرة: ${scout.fullName}") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text("عنوان الحدث *") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = description, onValueChange = { description = it }, label = { Text("التفاصيل") }, minLines = 2, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = eventDate, onValueChange = { eventDate = it }, label = { Text("التاريخ (YYYY-MM-DD)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                if (!error.isNullOrBlank()) Text(error!!, color = StatusAbsent, style = MaterialTheme.typography.bodySmall)
+            }
+        },
+        confirmButton = {
+            Button(onClick = {
+                if (title.trim().length < 2) {
+                    error = "يرجى إدخال عنوان الحدث."
+                    return@Button
+                }
+                onSave(
+                    CareerEvent(
+                        groupId = scout.groupId,
+                        scoutId = scout.id,
+                        scoutName = scout.fullName,
+                        eventType = "milestone",
+                        title = title.trim(),
+                        description = description.trim(),
+                        eventDate = eventDate.trim().ifBlank { FormatUtils.todayIso() }
+                    )
+                )
+            }) { Text("إضافة") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("إلغاء") } }
     )
 }
 

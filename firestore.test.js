@@ -338,8 +338,16 @@ test("Financial integrity: IQD bounds enforced, non-deletable, Group Admin block
   // Group Admin blocked from fund read/write
   await assertFails(ag1.collection("fundPayments").where("groupId", "==", G1).get());
   await assertFails(ag1.collection("fundPayments").doc("pay2").set({ ...validPayment, recordedBy: ADMIN_G1_UID }));
-  // Nobody can delete financial records (even General Supervisor!)
+  // Nobody can hard-delete an ACTIVE (non-voided) financial record (even General Supervisor!)
   await assertFails(adminDb.collection("fundPayments").doc("pay1").delete());
+  // Group leader can void a payment with a reason; then General Supervisor can hard-delete ONLY voided records
+  await assertSucceeds(lg1.collection("fundPayments").doc("pay1").update({
+    voided: true,
+    voidReason: "خطأ في الإدخال",
+    updatedAt: ts,
+  }));
+  await assertFails(lg1.collection("fundPayments").doc("pay1").delete());
+  await assertSucceeds(adminDb.collection("fundPayments").doc("pay1").delete());
 
   // Audit logs immutable
   await assertSucceeds(lg1.collection("auditLogs").doc("log1").set({
@@ -537,4 +545,232 @@ test("Pre-authorized emails: supervisor CRUD, verified auto-approval, anti-spoof
   await assertFails(lg1.collection("authorizedEmails").doc(authEmail).delete());
   await assertSucceeds(adminDb.collection("authorizedEmails").doc(authEmail).delete());
 });
+
+test("Activity attendance link, excuseReason, ratings, phase, and HTTPS PDF URL validation", async () => {
+  const lg1 = testEnv.authenticatedContext(LEADER_G1_UID).firestore();
+  const lg2 = testEnv.authenticatedContext(LEADER_G2_UID).firestore();
+  const ts = pastDate();
+
+  await assertSucceeds(lg1.collection("activities").doc("act1").set({
+    groupId: G1,
+    activityType: "مخيم كشفي",
+    title: "مخيم الربيع",
+    location: "الحديقة الكشفية",
+    activityDate: "2026-12-20",
+    startTime: "08:00",
+    endTime: "16:00",
+    status: "active",
+    phase: "completed",
+    categoryId: "SCOUT",
+    linkedSessionId: "sess_act1",
+    presentCount: 2,
+    absentCount: 0,
+    excusedCount: 1,
+    pdfReportUrl: "https://drive.google.com/file/d/example",
+    pdfReportTitle: "تقرير مخيم الربيع",
+    createdBy: LEADER_G1_UID,
+    createdByName: "قائد لواء الحمد",
+    version: 1,
+    createdAt: ts,
+    updatedAt: ts,
+  }));
+
+  // Non-HTTPS PDF URL rejected
+  await assertFails(lg1.collection("activities").doc("act_bad_url").set({
+    groupId: G1,
+    activityType: "مخيم كشفي",
+    title: "رابط غير آمن",
+    location: "المقر",
+    activityDate: "2026-12-20",
+    startTime: "08:00",
+    endTime: "12:00",
+    status: "active",
+    pdfReportUrl: "http://insecure.example.com/file.pdf",
+    createdBy: LEADER_G1_UID,
+    createdByName: "قائد لواء الحمد",
+    version: 1,
+    createdAt: ts,
+    updatedAt: ts,
+  }));
+
+  // Attendance record with excuseReason & 3-option rating
+  await assertSucceeds(lg1.collection("attendanceRecords").doc("sess_act1_s1").set({
+    sessionId: "sess_act1",
+    groupId: G1,
+    scoutId: "s1",
+    scoutName: "علي حسين",
+    sessionDate: "2026-12-20",
+    status: "excused",
+    excuseReason: "ظرف عائلي",
+    rating: "good",
+    activityId: "act1",
+    categoryId: "SCOUT",
+    recordedBy: LEADER_G1_UID,
+    recordedByName: "قائد لواء الحمد",
+    createdAt: ts,
+    updatedAt: ts,
+  }));
+
+  // Invalid rating rejected
+  await assertFails(lg1.collection("attendanceRecords").doc("sess_act1_s2").set({
+    sessionId: "sess_act1",
+    groupId: G1,
+    scoutId: "s2",
+    scoutName: "حسن علي",
+    sessionDate: "2026-12-20",
+    status: "present",
+    rating: "excellent",
+    recordedBy: LEADER_G1_UID,
+    recordedByName: "قائد لواء الحمد",
+    createdAt: ts,
+    updatedAt: ts,
+  }));
+
+  // Group 2 cannot delete or read Group 1 activity
+  await assertFails(lg2.collection("activities").doc("act1").get());
+  await assertFails(lg2.collection("activities").doc("act1").delete());
+  // Group 1 leader can delete their own group's activity
+  await assertSucceeds(lg1.collection("activities").doc("act1").delete());
+});
+
+test("Strict notification admin_only & auditLogs 'all' isolation", async () => {
+  const adminDb = testEnv.authenticatedContext(ADMIN_UID, { email: ADMIN_EMAIL, email_verified: true }).firestore();
+  const lg1 = testEnv.authenticatedContext(LEADER_G1_UID).firestore();
+  const ts = pastDate();
+
+  // Supervisor writes admin_only notification
+  await assertSucceeds(adminDb.collection("notifications").doc("n_admin").set({
+    groupId: "admin_only",
+    title: "طلب تسجيل جديد",
+    body: "بانتظار موافقة المشرف العام",
+    type: "auth",
+    createdBy: ADMIN_UID,
+    createdAt: ts,
+  }));
+  await assertSucceeds(adminDb.collection("notifications").doc("n_admin").get());
+  // Group leader cannot read admin_only notification or create 'all' notification
+  await assertFails(lg1.collection("notifications").doc("n_admin").get());
+  await assertFails(lg1.collection("notifications").doc("n_spoof").set({
+    groupId: "all",
+    title: "تعميم غير مصرح",
+    body: "محاولة تعميم",
+    type: "general",
+    createdBy: LEADER_G1_UID,
+    createdAt: ts,
+  }));
+
+  // Group leader cannot create audit log with groupId == 'all'
+  await assertFails(lg1.collection("auditLogs").doc("log_all").set({
+    groupId: "all",
+    groupName: "الكل",
+    entityType: "system",
+    entityId: "sys1",
+    action: "SPOOF",
+    actorId: LEADER_G1_UID,
+    actorName: "قائد لواء الحمد",
+    actorRole: "GROUP_LEADER",
+    beforeSummary: "",
+    afterSummary: "bad",
+    createdAt: ts,
+  }));
+});
+
+test("Growth collections (badges, evaluations, careerEvents, challenges, tasks) CRUD & strict group isolation", async () => {
+  const lg1 = testEnv.authenticatedContext(LEADER_G1_UID).firestore();
+  const lg2 = testEnv.authenticatedContext(LEADER_G2_UID).firestore();
+  const ag1 = testEnv.authenticatedContext(ADMIN_G1_UID).firestore();
+  const ts = pastDate();
+
+  // 1. scoutBadges
+  await assertSucceeds(lg1.collection("scoutBadges").doc("b1").set({
+    groupId: G1,
+    scoutId: "s1",
+    scoutName: "علي حسين",
+    badgeTitle: "شارة الإسعافات الأولية",
+    category: "مهارة",
+    earnedDate: "2026-12-15",
+    categoryId: "SCOUT",
+    awardedBy: LEADER_G1_UID,
+    awardedByName: "قائد لواء الحمد",
+    createdAt: ts,
+    updatedAt: ts,
+  }));
+  await assertSucceeds(ag1.collection("scoutBadges").doc("b1").get());
+  await assertFails(lg2.collection("scoutBadges").doc("b1").get());
+  await assertFails(lg2.collection("scoutBadges").doc("b1").delete());
+
+  // 2. scoutEvaluations
+  await assertSucceeds(lg1.collection("scoutEvaluations").doc("e1").set({
+    groupId: G1,
+    scoutId: "s1",
+    scoutName: "علي حسين",
+    year: 2026,
+    month: 12,
+    commitmentScore: 3,
+    disciplineScore: 3,
+    participationScore: 2,
+    overallRating: "good",
+    categoryId: "SCOUT",
+    evaluatedBy: LEADER_G1_UID,
+    evaluatedByName: "قائد لواء الحمد",
+    createdAt: ts,
+    updatedAt: ts,
+  }));
+  await assertFails(lg2.collection("scoutEvaluations").doc("e1").get());
+
+  // 3. careerEvents (immutable)
+  await assertSucceeds(lg1.collection("careerEvents").doc("c1").set({
+    groupId: G1,
+    scoutId: "s1",
+    scoutName: "علي حسين",
+    eventType: "badge",
+    title: "حصل على شارة الإسعافات",
+    eventDate: "2026-12-15",
+    categoryId: "SCOUT",
+    recordedBy: LEADER_G1_UID,
+    recordedByName: "قائد لواء الحمد",
+    createdAt: ts,
+  }));
+  await assertFails(lg1.collection("careerEvents").doc("c1").update({ title: "تعديل" }));
+  await assertFails(lg2.collection("careerEvents").doc("c1").get());
+
+  // 4. scoutChallenges
+  await assertSucceeds(lg1.collection("scoutChallenges").doc("ch1").set({
+    groupId: G1,
+    title: "تحدي القراءة الأسبوعي",
+    points: 20,
+    completedScoutIds: ["s1"],
+    status: "active",
+    categoryId: "SCOUT",
+    createdBy: LEADER_G1_UID,
+    createdByName: "قائد لواء الحمد",
+    createdAt: ts,
+    updatedAt: ts,
+  }));
+  await assertFails(lg2.collection("scoutChallenges").doc("ch1").get());
+
+  // 5. scoutTasks
+  await assertSucceeds(lg1.collection("scoutTasks").doc("t1").set({
+    groupId: G1,
+    title: "تجهيز مستلزمات المخيم",
+    priority: "high",
+    phase: "planning",
+    categoryId: "SCOUT",
+    createdBy: LEADER_G1_UID,
+    createdByName: "قائد لواء الحمد",
+    createdAt: ts,
+    updatedAt: ts,
+  }));
+  await assertFails(lg2.collection("scoutTasks").doc("t1").get());
+  await assertSucceeds(lg1.collection("scoutTasks").doc("t1").delete());
+});
+
+test("Supervisor can delete other user accounts but not self", async () => {
+  const adminDb = testEnv.authenticatedContext(ADMIN_UID, { email: ADMIN_EMAIL, email_verified: true }).firestore();
+  const lg1 = testEnv.authenticatedContext(LEADER_G1_UID).firestore();
+  await assertFails(adminDb.collection("users").doc(ADMIN_UID).delete());
+  await assertFails(lg1.collection("users").doc(PENDING_UID).delete());
+  await assertSucceeds(adminDb.collection("users").doc(PENDING_UID).delete());
+});
+
 

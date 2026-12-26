@@ -77,23 +77,39 @@ service cloud.firestore {
     }
 
     function canViewAllGroups() {
-      return isGeneralSupervisor() || isCategoryLeader();
+      return isBootstrappedAdmin() || (
+        userDocExists() &&
+        myUserData().status == 'approved' &&
+        myUserData().role in ['GENERAL_SUPERVISOR', 'CATEGORY_LEADER']
+      );
     }
 
     function isGroupLeaderOf(gid) {
-      return isApproved() && myRole() == 'GROUP_LEADER' && myGroupId() == gid;
+      return userDocExists() && myUserData().status == 'approved' && myUserData().role == 'GROUP_LEADER' && myUserData().groupId == gid;
     }
 
     function isGroupAdminOf(gid) {
-      return isApproved() && myRole() == 'GROUP_ADMIN' && myGroupId() == gid;
+      return userDocExists() && myUserData().status == 'approved' && myUserData().role == 'GROUP_ADMIN' && myUserData().groupId == gid;
     }
 
     function isMemberOfGroup(gid) {
-      return canViewAllGroups() || isGroupLeaderOf(gid) || isGroupAdminOf(gid);
+      return isBootstrappedAdmin() || (
+        userDocExists() &&
+        myUserData().status == 'approved' && (
+          myUserData().role in ['GENERAL_SUPERVISOR', 'CATEGORY_LEADER'] ||
+          (myUserData().role in ['GROUP_LEADER', 'GROUP_ADMIN'] && myUserData().groupId == gid)
+        )
+      );
     }
 
     function canManageGroup(gid) {
-      return canViewAllGroups() || isGroupLeaderOf(gid);
+      return isBootstrappedAdmin() || (
+        userDocExists() &&
+        myUserData().status == 'approved' && (
+          myUserData().role in ['GENERAL_SUPERVISOR', 'CATEGORY_LEADER'] ||
+          (myUserData().role == 'GROUP_LEADER' && myUserData().groupId == gid)
+        )
+      );
     }
 
     function isValidTimestamp(ts) {
@@ -109,6 +125,26 @@ service cloud.firestore {
         data[key] is list &&
         data[key].size() <= maxItems &&
         (data[key].size() == 0 || data[key][0] is string)
+      );
+    }
+
+    function isOptionalBool(data, key) {
+      return !(key in data) || data[key] is bool;
+    }
+
+    function isOptionalIntRange(data, key, minVal, maxVal) {
+      return !(key in data) || (data[key] is int && data[key] >= minVal && data[key] <= maxVal);
+    }
+
+    function isOptionalCategory(data) {
+      return !('categoryId' in data) || data.categoryId == 'SCOUT';
+    }
+
+    function isOptionalPdfUrl(data, key) {
+      return !(key in data) || (
+        data[key] is string &&
+        data[key].size() <= 500 &&
+        (data[key] == '' || data[key].matches('^https://.*'))
       );
     }
 
@@ -156,12 +192,13 @@ service cloud.firestore {
              isOptionalString(data, 'guardianPhone', 40) &&
              isOptionalString(data, 'specialty', 120) &&
              isOptionalString(data, 'notes', 1000) &&
-             isOptionalString(data, 'photoUrl', 500) &&
-             isOptionalStringList(data, 'previousGroups', 30) &&
-             isOptionalStringList(data, 'previousLevels', 30) &&
-             isOptionalStringList(data, 'transferDates', 30) &&
-             isValidTimestamp(data.createdAt) &&
-             isValidTimestamp(data.updatedAt);
+              isOptionalString(data, 'photoUrl', 500) &&
+              isOptionalCategory(data) &&
+              isOptionalStringList(data, 'previousGroups', 30) &&
+              isOptionalStringList(data, 'previousLevels', 30) &&
+              isOptionalStringList(data, 'transferDates', 30) &&
+              isValidTimestamp(data.createdAt) &&
+              isValidTimestamp(data.updatedAt);
     }
 
     function isValidAttendanceSession(data) {
@@ -176,6 +213,9 @@ service cloud.firestore {
              data.recordedByName is string && data.recordedByName.size() >= 1 && data.recordedByName.size() <= 120 &&
              isOptionalString(data, 'location', 160) &&
              isOptionalString(data, 'notes', 1000) &&
+             (!('sessionType' in data) || data.sessionType in ['meeting', 'activity']) &&
+             isOptionalString(data, 'activityId', 128) &&
+             isOptionalCategory(data) &&
              isValidTimestamp(data.createdAt) &&
              isValidTimestamp(data.updatedAt);
     }
@@ -190,6 +230,10 @@ service cloud.firestore {
              data.recordedBy is string && data.recordedBy.size() >= 1 && data.recordedBy.size() <= 128 &&
              data.recordedByName is string && data.recordedByName.size() >= 1 && data.recordedByName.size() <= 120 &&
              isOptionalString(data, 'notes', 500) &&
+             isOptionalString(data, 'excuseReason', 300) &&
+             (!('rating' in data) || data.rating in ['', 'good', 'average', 'poor']) &&
+             isOptionalString(data, 'activityId', 128) &&
+             isOptionalCategory(data) &&
              isValidTimestamp(data.createdAt) &&
              isValidTimestamp(data.updatedAt);
     }
@@ -211,6 +255,14 @@ service cloud.firestore {
              isOptionalStringList(data, 'participantIds', 500) &&
              isOptionalStringList(data, 'participantNames', 500) &&
              isOptionalStringList(data, 'photoUrls', 10) &&
+             (!('phase' in data) || data.phase in ['planning', 'active', 'completed', 'cancelled']) &&
+             isOptionalCategory(data) &&
+             isOptionalString(data, 'linkedSessionId', 128) &&
+             isOptionalIntRange(data, 'presentCount', 0, 2000) &&
+             isOptionalIntRange(data, 'absentCount', 0, 2000) &&
+             isOptionalIntRange(data, 'excusedCount', 0, 2000) &&
+             isOptionalPdfUrl(data, 'pdfReportUrl') &&
+             isOptionalString(data, 'pdfReportTitle', 160) &&
              isValidTimestamp(data.createdAt) &&
              isValidTimestamp(data.updatedAt);
     }
@@ -231,6 +283,11 @@ service cloud.firestore {
              data.recordedByName is string && data.recordedByName.size() >= 1 && data.recordedByName.size() <= 120 &&
              isOptionalString(data, 'correctionOfId', 128) &&
              isOptionalString(data, 'notes', 500) &&
+             isOptionalBool(data, 'voided') &&
+             isOptionalString(data, 'voidReason', 300) &&
+             isOptionalString(data, 'receiptNumber', 80) &&
+             isOptionalPdfUrl(data, 'pdfReportUrl') &&
+             isOptionalCategory(data) &&
              isValidTimestamp(data.createdAt) &&
              isValidTimestamp(data.updatedAt);
     }
@@ -244,8 +301,13 @@ service cloud.firestore {
              data.recordedBy is string && data.recordedBy.size() >= 1 && data.recordedBy.size() <= 128 &&
              data.recordedByName is string && data.recordedByName.size() >= 1 && data.recordedByName.size() <= 120 &&
              isOptionalString(data, 'receiptUrl', 500) &&
+             isOptionalPdfUrl(data, 'pdfReportUrl') &&
+             isOptionalString(data, 'pdfReportTitle', 160) &&
              isOptionalString(data, 'correctionOfId', 128) &&
              isOptionalString(data, 'notes', 500) &&
+             isOptionalBool(data, 'voided') &&
+             isOptionalString(data, 'voidReason', 300) &&
+             isOptionalCategory(data) &&
              isValidTimestamp(data.createdAt) &&
              isValidTimestamp(data.updatedAt);
     }
@@ -386,7 +448,7 @@ service cloud.firestore {
       allow create: if isSignedIn() && isValidId(scoutId) &&
                        incoming().createdBy == request.auth.uid &&
                        incoming().keys().hasAll(['scoutCode', 'fullName', 'birthDate', 'joinDate', 'groupId', 'groupName', 'scoutLevel', 'status', 'createdBy', 'createdByName', 'version', 'createdAt', 'updatedAt']) &&
-                       incoming().keys().hasOnly(['scoutCode', 'fullName', 'birthDate', 'phone', 'guardianName', 'guardianPhone', 'joinDate', 'groupId', 'groupName', 'scoutLevel', 'specialty', 'notes', 'photoUrl', 'status', 'previousGroups', 'previousLevels', 'transferDates', 'createdBy', 'createdByName', 'version', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['scoutCode', 'fullName', 'birthDate', 'phone', 'guardianName', 'guardianPhone', 'joinDate', 'groupId', 'groupName', 'scoutLevel', 'specialty', 'notes', 'photoUrl', 'status', 'categoryId', 'previousGroups', 'previousLevels', 'transferDates', 'createdBy', 'createdByName', 'version', 'createdAt', 'updatedAt']) &&
                        isValidScout(incoming()) &&
                        canManageGroup(incoming().groupId);
 
@@ -401,11 +463,11 @@ service cloud.firestore {
                        incoming().diff(existing()).affectedKeys().hasOnly([
                          'fullName', 'birthDate', 'phone', 'guardianName', 'guardianPhone',
                          'joinDate', 'groupId', 'groupName', 'scoutLevel', 'specialty', 'notes',
-                         'photoUrl', 'status', 'previousGroups', 'previousLevels', 'transferDates',
+                         'photoUrl', 'status', 'categoryId', 'previousGroups', 'previousLevels', 'transferDates',
                          'version', 'updatedAt'
                        ]);
 
-      allow delete: if isGeneralSupervisor() && isValidId(scoutId);
+      allow delete: if isValidId(scoutId) && canManageGroup(existing().groupId);
     }
 
     // --- 4. attendanceSessions ---
@@ -416,7 +478,7 @@ service cloud.firestore {
       allow create: if isSignedIn() && isValidId(sessionId) &&
                        incoming().recordedBy == request.auth.uid &&
                        incoming().keys().hasAll(['groupId', 'title', 'sessionDate', 'sessionTime', 'presentCount', 'absentCount', 'excusedCount', 'recordedBy', 'recordedByName', 'createdAt', 'updatedAt']) &&
-                       incoming().keys().hasOnly(['groupId', 'title', 'sessionDate', 'sessionTime', 'location', 'notes', 'presentCount', 'absentCount', 'excusedCount', 'recordedBy', 'recordedByName', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['groupId', 'title', 'sessionDate', 'sessionTime', 'location', 'notes', 'presentCount', 'absentCount', 'excusedCount', 'sessionType', 'activityId', 'categoryId', 'recordedBy', 'recordedByName', 'createdAt', 'updatedAt']) &&
                        isValidAttendanceSession(incoming()) &&
                        isMemberOfGroup(incoming().groupId);
 
@@ -427,7 +489,8 @@ service cloud.firestore {
                        isMemberOfGroup(existing().groupId) &&
                        incoming().diff(existing()).affectedKeys().hasOnly([
                          'title', 'sessionDate', 'sessionTime', 'location', 'notes',
-                         'presentCount', 'absentCount', 'excusedCount', 'recordedBy', 'recordedByName', 'updatedAt'
+                         'presentCount', 'absentCount', 'excusedCount', 'sessionType', 'activityId', 'categoryId',
+                         'recordedBy', 'recordedByName', 'updatedAt'
                        ]);
 
       allow delete: if isValidId(sessionId) && canManageGroup(existing().groupId);
@@ -441,7 +504,7 @@ service cloud.firestore {
       allow create: if isSignedIn() && isValidId(recordId) &&
                        incoming().recordedBy == request.auth.uid &&
                        incoming().keys().hasAll(['sessionId', 'groupId', 'scoutId', 'scoutName', 'sessionDate', 'status', 'recordedBy', 'recordedByName', 'createdAt', 'updatedAt']) &&
-                       incoming().keys().hasOnly(['sessionId', 'groupId', 'scoutId', 'scoutName', 'sessionDate', 'status', 'notes', 'recordedBy', 'recordedByName', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['sessionId', 'groupId', 'scoutId', 'scoutName', 'sessionDate', 'status', 'notes', 'excuseReason', 'rating', 'activityId', 'categoryId', 'recordedBy', 'recordedByName', 'createdAt', 'updatedAt']) &&
                        isValidAttendanceRecord(incoming()) &&
                        isMemberOfGroup(incoming().groupId);
 
@@ -452,7 +515,7 @@ service cloud.firestore {
                        incoming().scoutId == existing().scoutId &&
                        incoming().createdAt == existing().createdAt &&
                        isMemberOfGroup(existing().groupId) &&
-                       incoming().diff(existing()).affectedKeys().hasOnly(['status', 'notes', 'recordedBy', 'recordedByName', 'updatedAt']);
+                       incoming().diff(existing()).affectedKeys().hasOnly(['status', 'notes', 'excuseReason', 'rating', 'activityId', 'scoutName', 'recordedBy', 'recordedByName', 'updatedAt']);
 
       allow delete: if isValidId(recordId) && canManageGroup(existing().groupId);
     }
@@ -464,8 +527,7 @@ service cloud.firestore {
 
       allow create: if isSignedIn() && isValidId(activityId) &&
                        incoming().createdBy == request.auth.uid &&
-                       incoming().keys().hasAll(['groupId', 'activityType', 'title', 'location', 'activityDate', 'startTime', 'endTime', 'status', 'createdBy', 'createdByName', 'version', 'createdAt', 'updatedAt']) &&
-                       incoming().keys().hasOnly(['groupId', 'activityType', 'title', 'location', 'activityDate', 'startTime', 'endTime', 'description', 'notes', 'participantIds', 'participantNames', 'photoUrls', 'status', 'createdBy', 'createdByName', 'version', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['groupId', 'activityType', 'title', 'location', 'activityDate', 'startTime', 'endTime', 'description', 'notes', 'participantIds', 'participantNames', 'photoUrls', 'status', 'phase', 'categoryId', 'linkedSessionId', 'presentCount', 'absentCount', 'excusedCount', 'pdfReportUrl', 'pdfReportTitle', 'createdBy', 'createdByName', 'version', 'createdAt', 'updatedAt']) &&
                        isValidActivity(incoming()) &&
                        isMemberOfGroup(incoming().groupId);
 
@@ -480,53 +542,62 @@ service cloud.firestore {
                        incoming().diff(existing()).affectedKeys().hasOnly([
                          'activityType', 'title', 'location', 'activityDate', 'startTime', 'endTime',
                          'description', 'notes', 'participantIds', 'participantNames', 'photoUrls',
-                         'status', 'version', 'updatedAt'
+                         'status', 'phase', 'categoryId', 'linkedSessionId', 'presentCount', 'absentCount',
+                         'excusedCount', 'pdfReportUrl', 'pdfReportTitle', 'version', 'updatedAt'
                        ]);
 
-      allow delete: if isGeneralSupervisor() && isValidId(activityId);
+      allow delete: if isValidId(activityId) && canManageGroup(existing().groupId);
     }
 
-    // --- 7. fundPayments (STRICT: No delete; no GROUP_ADMIN access) ---
+    // --- 7. fundPayments (Audited void/soft-delete; supervisor hard-delete ONLY on already-voided entries; no GROUP_ADMIN access) ---
     match /fundPayments/{paymentId} {
       allow get: if isSignedIn() && isValidId(paymentId) && canManageGroup(existing().groupId);
       allow list: if isSignedIn() && (canViewAllGroups() || (isApproved() && myRole() == 'GROUP_LEADER' && resource.data.groupId == myGroupId()));
 
       allow create: if isSignedIn() && isValidId(paymentId) &&
                        incoming().recordedBy == request.auth.uid &&
-                       incoming().keys().hasAll(['groupId', 'scoutId', 'scoutName', 'year', 'month', 'week', 'amountIqd', 'status', 'paymentDate', 'periodKey', 'recordedBy', 'recordedByName', 'createdAt', 'updatedAt']) &&
-                       incoming().keys().hasOnly(['groupId', 'scoutId', 'scoutName', 'year', 'month', 'week', 'amountIqd', 'status', 'paymentDate', 'periodKey', 'correctionOfId', 'notes', 'recordedBy', 'recordedByName', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['groupId', 'scoutId', 'scoutName', 'year', 'month', 'week', 'amountIqd', 'status', 'paymentDate', 'periodKey', 'correctionOfId', 'notes', 'voided', 'voidReason', 'receiptNumber', 'pdfReportUrl', 'categoryId', 'recordedBy', 'recordedByName', 'createdAt', 'updatedAt']) &&
                        isValidFundPayment(incoming()) &&
                        canManageGroup(incoming().groupId);
 
-      // Financial records are corrected via new correction entries or audited supervisor adjustment
-      allow update: if isGeneralSupervisor() && isValidId(paymentId) &&
+      // Financial records can be voided with reason (audit trail preserved) or supervisor notes/status adjustment
+      allow update: if isSignedIn() && isValidId(paymentId) &&
                        isValidFundPayment(incoming()) &&
                        incoming().groupId == existing().groupId &&
-                       incoming().createdAt == existing().createdAt &&
-                       incoming().diff(existing()).affectedKeys().hasOnly(['notes', 'status', 'updatedAt']);
+                       incoming().createdAt == existing().createdAt && (
+                         (canManageGroup(existing().groupId) &&
+                          incoming().voided == true &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['voided', 'voidReason', 'notes', 'updatedAt'])) ||
+                         (isGeneralSupervisor() &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['notes', 'status', 'voided', 'voidReason', 'pdfReportUrl', 'updatedAt']))
+                       );
 
-      allow delete: if false;
+      allow delete: if isGeneralSupervisor() && isValidId(paymentId) && existing().voided == true;
     }
 
-    // --- 8. fundExpenses (STRICT: No delete; no GROUP_ADMIN access) ---
+    // --- 8. fundExpenses (Audited void/soft-delete; supervisor hard-delete ONLY on already-voided entries; no GROUP_ADMIN access) ---
     match /fundExpenses/{expenseId} {
       allow get: if isSignedIn() && isValidId(expenseId) && canManageGroup(existing().groupId);
       allow list: if isSignedIn() && (canViewAllGroups() || (isApproved() && myRole() == 'GROUP_LEADER' && resource.data.groupId == myGroupId()));
 
       allow create: if isSignedIn() && isValidId(expenseId) &&
                        incoming().recordedBy == request.auth.uid &&
-                       incoming().keys().hasAll(['groupId', 'reason', 'amountIqd', 'expenseDate', 'responsibleName', 'recordedBy', 'recordedByName', 'createdAt', 'updatedAt']) &&
-                       incoming().keys().hasOnly(['groupId', 'reason', 'amountIqd', 'expenseDate', 'responsibleName', 'receiptUrl', 'correctionOfId', 'notes', 'recordedBy', 'recordedByName', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['groupId', 'reason', 'amountIqd', 'expenseDate', 'responsibleName', 'receiptUrl', 'pdfReportUrl', 'pdfReportTitle', 'correctionOfId', 'notes', 'voided', 'voidReason', 'categoryId', 'recordedBy', 'recordedByName', 'createdAt', 'updatedAt']) &&
                        isValidFundExpense(incoming()) &&
                        canManageGroup(incoming().groupId);
 
-      allow update: if isGeneralSupervisor() && isValidId(expenseId) &&
+      allow update: if isSignedIn() && isValidId(expenseId) &&
                        isValidFundExpense(incoming()) &&
                        incoming().groupId == existing().groupId &&
-                       incoming().createdAt == existing().createdAt &&
-                       incoming().diff(existing()).affectedKeys().hasOnly(['notes', 'updatedAt']);
+                       incoming().createdAt == existing().createdAt && (
+                         (canManageGroup(existing().groupId) &&
+                          incoming().voided == true &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['voided', 'voidReason', 'notes', 'updatedAt'])) ||
+                         (isGeneralSupervisor() &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['notes', 'voided', 'voidReason', 'pdfReportUrl', 'pdfReportTitle', 'updatedAt']))
+                       );
 
-      allow delete: if false;
+      allow delete: if isGeneralSupervisor() && isValidId(expenseId) && existing().voided == true;
     }
 
     // --- 9. monthlyReports ---
@@ -544,7 +615,7 @@ service cloud.firestore {
       allow update, delete: if false;
     }
 
-    // --- 10. notifications ---
+    // --- 10. notifications (Strict isolation: 'admin_only' restricted to supervisors/category leaders) ---
     match /notifications/{notificationId} {
       allow get: if isSignedIn() && isValidId(notificationId) && isApproved() && (
         canViewAllGroups() || existing().groupId == 'all' || existing().groupId == myGroupId()
@@ -557,13 +628,15 @@ service cloud.firestore {
                        incoming().createdBy == request.auth.uid &&
                        incoming().keys().hasAll(['groupId', 'title', 'body', 'type', 'createdBy', 'createdAt']) &&
                        incoming().keys().hasOnly(['groupId', 'title', 'body', 'type', 'targetRoles', 'createdBy', 'createdAt']) &&
-                       isValidNotification(incoming()) &&
-                       (isMemberOfGroup(incoming().groupId) || (incoming().groupId == 'all' && canViewAllGroups()));
+                       isValidNotification(incoming()) && (
+                         isMemberOfGroup(incoming().groupId) ||
+                         (incoming().groupId in ['all', 'admin_only'] && canViewAllGroups())
+                       );
 
       allow update, delete: if isGeneralSupervisor() && isValidId(notificationId);
     }
 
-    // --- 11. auditLogs (IMMUTABLE) ---
+    // --- 11. auditLogs (IMMUTABLE; group leaders restricted to their own groupId) ---
     match /auditLogs/{logId} {
       allow get: if isSignedIn() && isValidId(logId) && (
         canViewAllGroups() || (isApproved() && myRole() == 'GROUP_LEADER' && existing().groupId == myGroupId())
@@ -575,8 +648,9 @@ service cloud.firestore {
       allow create: if isSignedIn() && isValidId(logId) &&
                        incoming().keys().hasAll(['groupId', 'groupName', 'entityType', 'entityId', 'action', 'actorId', 'actorName', 'actorRole', 'beforeSummary', 'afterSummary', 'createdAt']) &&
                        incoming().keys().hasOnly(['groupId', 'groupName', 'entityType', 'entityId', 'action', 'actorId', 'actorName', 'actorRole', 'beforeSummary', 'afterSummary', 'createdAt']) &&
-                       isValidAuditLog(incoming()) && (
-                         isApproved() && (incoming().groupId == 'all' || isMemberOfGroup(incoming().groupId))
+                       isValidAuditLog(incoming()) && isApproved() && (
+                         (incoming().groupId == 'all' && canViewAllGroups()) ||
+                         (incoming().groupId != 'all' && isMemberOfGroup(incoming().groupId))
                        );
 
       allow update, delete: if false;
@@ -627,6 +701,171 @@ service cloud.firestore {
                        isValidAuthorizedEmail(emailKey, incoming());
 
       allow delete: if isGeneralSupervisor() && isValidEmailDocId(emailKey);
+    }
+
+    // --- 14. scoutBadges (Badges & Skills, strictly group-isolated) ---
+    function isValidScoutBadge(data) {
+      return data.groupId is string && isValidId(data.groupId) &&
+             data.scoutId is string && isValidId(data.scoutId) &&
+             data.scoutName is string && data.scoutName.size() >= 1 && data.scoutName.size() <= 120 &&
+             data.badgeTitle is string && data.badgeTitle.size() >= 2 && data.badgeTitle.size() <= 120 &&
+             isOptionalString(data, 'category', 80) &&
+             data.earnedDate is string && data.earnedDate.size() >= 8 && data.earnedDate.size() <= 20 &&
+             isOptionalString(data, 'notes', 500) &&
+             isOptionalCategory(data) &&
+             data.awardedBy is string && data.awardedBy.size() >= 1 && data.awardedBy.size() <= 128 &&
+             data.awardedByName is string && data.awardedByName.size() >= 1 && data.awardedByName.size() <= 120 &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    match /scoutBadges/{badgeId} {
+      allow get: if isSignedIn() && isValidId(badgeId) && isMemberOfGroup(existing().groupId);
+      allow list: if isSignedIn() && (canViewAllGroups() || (isApproved() && resource.data.groupId == myGroupId()));
+      allow create: if isSignedIn() && isValidId(badgeId) &&
+                       incoming().awardedBy == request.auth.uid &&
+                       incoming().keys().hasAll(['groupId', 'scoutId', 'scoutName', 'badgeTitle', 'earnedDate', 'awardedBy', 'awardedByName', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['groupId', 'scoutId', 'scoutName', 'badgeTitle', 'category', 'earnedDate', 'notes', 'categoryId', 'awardedBy', 'awardedByName', 'createdAt', 'updatedAt']) &&
+                       isValidScoutBadge(incoming()) &&
+                       canManageGroup(incoming().groupId);
+      allow update: if isSignedIn() && isValidId(badgeId) &&
+                       isValidScoutBadge(incoming()) &&
+                       incoming().groupId == existing().groupId &&
+                       incoming().createdAt == existing().createdAt &&
+                       canManageGroup(existing().groupId);
+      allow delete: if isValidId(badgeId) && canManageGroup(existing().groupId);
+    }
+
+    // --- 15. scoutEvaluations (Monthly Evaluations, strictly group-isolated) ---
+    function isValidScoutEvaluation(data) {
+      return data.groupId is string && isValidId(data.groupId) &&
+             data.scoutId is string && isValidId(data.scoutId) &&
+             data.scoutName is string && data.scoutName.size() >= 1 && data.scoutName.size() <= 120 &&
+             data.year is int && data.year >= 2020 && data.year <= 2100 &&
+             data.month is int && data.month >= 1 && data.month <= 12 &&
+             data.commitmentScore is int && data.commitmentScore >= 1 && data.commitmentScore <= 3 &&
+             data.disciplineScore is int && data.disciplineScore >= 1 && data.disciplineScore <= 3 &&
+             data.participationScore is int && data.participationScore >= 1 && data.participationScore <= 3 &&
+             data.overallRating in ['good', 'average', 'poor'] &&
+             isOptionalString(data, 'notes', 500) &&
+             isOptionalCategory(data) &&
+             data.evaluatedBy is string && data.evaluatedBy.size() >= 1 && data.evaluatedBy.size() <= 128 &&
+             data.evaluatedByName is string && data.evaluatedByName.size() >= 1 && data.evaluatedByName.size() <= 120 &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    match /scoutEvaluations/{evalId} {
+      allow get: if isSignedIn() && isValidId(evalId) && isMemberOfGroup(existing().groupId);
+      allow list: if isSignedIn() && (canViewAllGroups() || (isApproved() && resource.data.groupId == myGroupId()));
+      allow create: if isSignedIn() && isValidId(evalId) &&
+                       incoming().evaluatedBy == request.auth.uid &&
+                       incoming().keys().hasAll(['groupId', 'scoutId', 'scoutName', 'year', 'month', 'commitmentScore', 'disciplineScore', 'participationScore', 'overallRating', 'evaluatedBy', 'evaluatedByName', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['groupId', 'scoutId', 'scoutName', 'year', 'month', 'commitmentScore', 'disciplineScore', 'participationScore', 'overallRating', 'notes', 'categoryId', 'evaluatedBy', 'evaluatedByName', 'createdAt', 'updatedAt']) &&
+                       isValidScoutEvaluation(incoming()) &&
+                       canManageGroup(incoming().groupId);
+      allow update: if isSignedIn() && isValidId(evalId) &&
+                       isValidScoutEvaluation(incoming()) &&
+                       incoming().groupId == existing().groupId &&
+                       incoming().createdAt == existing().createdAt &&
+                       canManageGroup(existing().groupId);
+      allow delete: if isValidId(evalId) && canManageGroup(existing().groupId);
+    }
+
+    // --- 16. careerEvents (Scout Career Timeline, strictly group-isolated) ---
+    function isValidCareerEvent(data) {
+      return data.groupId is string && isValidId(data.groupId) &&
+             data.scoutId is string && isValidId(data.scoutId) &&
+             data.scoutName is string && data.scoutName.size() >= 1 && data.scoutName.size() <= 120 &&
+             data.eventType is string && data.eventType.size() >= 2 && data.eventType.size() <= 40 &&
+             data.title is string && data.title.size() >= 2 && data.title.size() <= 160 &&
+             isOptionalString(data, 'description', 600) &&
+             data.eventDate is string && data.eventDate.size() >= 8 && data.eventDate.size() <= 20 &&
+             isOptionalCategory(data) &&
+             data.recordedBy is string && data.recordedBy.size() >= 1 && data.recordedBy.size() <= 128 &&
+             data.recordedByName is string && data.recordedByName.size() >= 1 && data.recordedByName.size() <= 120 &&
+             isValidTimestamp(data.createdAt);
+    }
+
+    match /careerEvents/{eventId} {
+      allow get: if isSignedIn() && isValidId(eventId) && isMemberOfGroup(existing().groupId);
+      allow list: if isSignedIn() && (canViewAllGroups() || (isApproved() && resource.data.groupId == myGroupId()));
+      allow create: if isSignedIn() && isValidId(eventId) &&
+                       incoming().recordedBy == request.auth.uid &&
+                       incoming().keys().hasAll(['groupId', 'scoutId', 'scoutName', 'eventType', 'title', 'eventDate', 'recordedBy', 'recordedByName', 'createdAt']) &&
+                       incoming().keys().hasOnly(['groupId', 'scoutId', 'scoutName', 'eventType', 'title', 'description', 'eventDate', 'categoryId', 'recordedBy', 'recordedByName', 'createdAt']) &&
+                       isValidCareerEvent(incoming()) &&
+                       canManageGroup(incoming().groupId);
+      allow update: if false;
+      allow delete: if isValidId(eventId) && canManageGroup(existing().groupId);
+    }
+
+    // --- 17. scoutChallenges (Challenges & Achievements, strictly group-isolated) ---
+    function isValidScoutChallenge(data) {
+      return data.groupId is string && isValidId(data.groupId) &&
+             data.title is string && data.title.size() >= 2 && data.title.size() <= 160 &&
+             isOptionalString(data, 'description', 800) &&
+             data.points is int && data.points >= 1 && data.points <= 1000 &&
+             isOptionalString(data, 'dueDate', 20) &&
+             isOptionalStringList(data, 'completedScoutIds', 500) &&
+             data.status in ['active', 'completed', 'archived'] &&
+             isOptionalCategory(data) &&
+             data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128 &&
+             data.createdByName is string && data.createdByName.size() >= 1 && data.createdByName.size() <= 120 &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    match /scoutChallenges/{challengeId} {
+      allow get: if isSignedIn() && isValidId(challengeId) && isMemberOfGroup(existing().groupId);
+      allow list: if isSignedIn() && (canViewAllGroups() || (isApproved() && resource.data.groupId == myGroupId()));
+      allow create: if isSignedIn() && isValidId(challengeId) &&
+                       incoming().createdBy == request.auth.uid &&
+                       incoming().keys().hasAll(['groupId', 'title', 'points', 'status', 'createdBy', 'createdByName', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['groupId', 'title', 'description', 'points', 'dueDate', 'completedScoutIds', 'status', 'categoryId', 'createdBy', 'createdByName', 'createdAt', 'updatedAt']) &&
+                       isValidScoutChallenge(incoming()) &&
+                       canManageGroup(incoming().groupId);
+      allow update: if isSignedIn() && isValidId(challengeId) &&
+                       isValidScoutChallenge(incoming()) &&
+                       incoming().groupId == existing().groupId &&
+                       incoming().createdAt == existing().createdAt &&
+                       canManageGroup(existing().groupId);
+      allow delete: if isValidId(challengeId) && canManageGroup(existing().groupId);
+    }
+
+    // --- 18. scoutTasks (Tasks & Plans, strictly group-isolated) ---
+    function isValidScoutTask(data) {
+      return data.groupId is string && isValidId(data.groupId) &&
+             data.title is string && data.title.size() >= 2 && data.title.size() <= 160 &&
+             isOptionalString(data, 'description', 800) &&
+             isOptionalString(data, 'assigneeName', 120) &&
+             isOptionalString(data, 'dueDate', 20) &&
+             data.priority in ['low', 'medium', 'high'] &&
+             data.phase in ['planning', 'active', 'completed', 'cancelled'] &&
+             isOptionalString(data, 'linkedActivityId', 128) &&
+             isOptionalString(data, 'notes', 500) &&
+             isOptionalCategory(data) &&
+             data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128 &&
+             data.createdByName is string && data.createdByName.size() >= 1 && data.createdByName.size() <= 120 &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    match /scoutTasks/{taskId} {
+      allow get: if isSignedIn() && isValidId(taskId) && isMemberOfGroup(existing().groupId);
+      allow list: if isSignedIn() && (canViewAllGroups() || (isApproved() && resource.data.groupId == myGroupId()));
+      allow create: if isSignedIn() && isValidId(taskId) &&
+                       incoming().createdBy == request.auth.uid &&
+                       incoming().keys().hasAll(['groupId', 'title', 'priority', 'phase', 'createdBy', 'createdByName', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['groupId', 'title', 'description', 'assigneeName', 'dueDate', 'priority', 'phase', 'linkedActivityId', 'notes', 'categoryId', 'createdBy', 'createdByName', 'createdAt', 'updatedAt']) &&
+                       isValidScoutTask(incoming()) &&
+                       canManageGroup(incoming().groupId);
+      allow update: if isSignedIn() && isValidId(taskId) &&
+                       isValidScoutTask(incoming()) &&
+                       incoming().groupId == existing().groupId &&
+                       incoming().createdAt == existing().createdAt &&
+                       canManageGroup(existing().groupId);
+      allow delete: if isValidId(taskId) && canManageGroup(existing().groupId);
     }
   }
 }

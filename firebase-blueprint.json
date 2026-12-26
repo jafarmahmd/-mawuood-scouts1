@@ -55,6 +55,7 @@
         "notes": { "type": "string" },
         "photoUrl": { "type": "string" },
         "status": { "type": "string", "enum": ["active", "archived"] },
+        "categoryId": { "type": "string", "enum": ["SCOUT"] },
         "previousGroups": { "type": "array" },
         "previousLevels": { "type": "array" },
         "transferDates": { "type": "array" },
@@ -80,6 +81,9 @@
         "presentCount": { "type": "integer" },
         "absentCount": { "type": "integer" },
         "excusedCount": { "type": "integer" },
+        "sessionType": { "type": "string", "enum": ["meeting", "activity"] },
+        "activityId": { "type": "string" },
+        "categoryId": { "type": "string", "enum": ["SCOUT"] },
         "recordedBy": { "type": "string" },
         "recordedByName": { "type": "string" },
         "createdAt": { "type": "string", "format": "date-time" },
@@ -99,6 +103,10 @@
         "sessionDate": { "type": "string" },
         "status": { "type": "string", "enum": ["present", "absent", "excused"] },
         "notes": { "type": "string" },
+        "excuseReason": { "type": "string" },
+        "rating": { "type": "string", "enum": ["", "good", "average", "poor"] },
+        "activityId": { "type": "string" },
+        "categoryId": { "type": "string", "enum": ["SCOUT"] },
         "recordedBy": { "type": "string" },
         "recordedByName": { "type": "string" },
         "createdAt": { "type": "string", "format": "date-time" },
@@ -108,7 +116,7 @@
     },
     "ScoutActivity": {
       "title": "ScoutActivity",
-      "description": "Scout group activity with checkbox-selected participants.",
+      "description": "Scout group activity with linked attendance, phases, ratings, and optional PDF report link.",
       "type": "object",
       "properties": {
         "groupId": { "type": "string" },
@@ -124,6 +132,14 @@
         "participantNames": { "type": "array" },
         "photoUrls": { "type": "array" },
         "status": { "type": "string", "enum": ["active", "archived"] },
+        "phase": { "type": "string", "enum": ["planning", "active", "completed", "cancelled"] },
+        "categoryId": { "type": "string", "enum": ["SCOUT"] },
+        "linkedSessionId": { "type": "string" },
+        "presentCount": { "type": "integer" },
+        "absentCount": { "type": "integer" },
+        "excusedCount": { "type": "integer" },
+        "pdfReportUrl": { "type": "string" },
+        "pdfReportTitle": { "type": "string" },
         "createdBy": { "type": "string" },
         "createdByName": { "type": "string" },
         "version": { "type": "integer" },
@@ -134,7 +150,7 @@
     },
     "FundPayment": {
       "title": "FundPayment",
-      "description": "Non-deletable group fund subscription record in Iraqi Dinars (IQD).",
+      "description": "Audited group fund subscription record in Iraqi Dinars (IQD) supporting void/soft-delete and supervisor hard-delete of voided records.",
       "type": "object",
       "properties": {
         "groupId": { "type": "string" },
@@ -149,6 +165,11 @@
         "periodKey": { "type": "string" },
         "correctionOfId": { "type": "string" },
         "notes": { "type": "string" },
+        "voided": { "type": "boolean" },
+        "voidReason": { "type": "string" },
+        "receiptNumber": { "type": "string" },
+        "pdfReportUrl": { "type": "string" },
+        "categoryId": { "type": "string", "enum": ["SCOUT"] },
         "recordedBy": { "type": "string" },
         "recordedByName": { "type": "string" },
         "createdAt": { "type": "string", "format": "date-time" },
@@ -158,7 +179,7 @@
     },
     "FundExpense": {
       "title": "FundExpense",
-      "description": "Non-deletable group fund expense or withdrawal record in IQD.",
+      "description": "Audited group fund expense record in IQD supporting void/soft-delete and optional PDF report link.",
       "type": "object",
       "properties": {
         "groupId": { "type": "string" },
@@ -167,8 +188,13 @@
         "expenseDate": { "type": "string" },
         "responsibleName": { "type": "string" },
         "receiptUrl": { "type": "string" },
+        "pdfReportUrl": { "type": "string" },
+        "pdfReportTitle": { "type": "string" },
         "correctionOfId": { "type": "string" },
         "notes": { "type": "string" },
+        "voided": { "type": "boolean" },
+        "voidReason": { "type": "string" },
+        "categoryId": { "type": "string", "enum": ["SCOUT"] },
         "recordedBy": { "type": "string" },
         "recordedByName": { "type": "string" },
         "createdAt": { "type": "string", "format": "date-time" },
@@ -254,6 +280,110 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["orgName", "motto", "defaultMonthlyFeeIqd", "minFeeIqd", "maxFeeIqd", "activeYear", "updatedBy", "updatedAt"]
+    },
+    "ScoutBadge": {
+      "title": "ScoutBadge",
+      "description": "Badge or skill earned by a scout, scoped by groupId.",
+      "type": "object",
+      "properties": {
+        "groupId": { "type": "string" },
+        "scoutId": { "type": "string" },
+        "scoutName": { "type": "string" },
+        "badgeTitle": { "type": "string" },
+        "category": { "type": "string" },
+        "earnedDate": { "type": "string" },
+        "notes": { "type": "string" },
+        "categoryId": { "type": "string", "enum": ["SCOUT"] },
+        "awardedBy": { "type": "string" },
+        "awardedByName": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["groupId", "scoutId", "scoutName", "badgeTitle", "earnedDate", "awardedBy", "awardedByName", "createdAt", "updatedAt"]
+    },
+    "ScoutEvaluation": {
+      "title": "ScoutEvaluation",
+      "description": "Monthly scout evaluation record with 1-3 scores and good/average/poor overall rating.",
+      "type": "object",
+      "properties": {
+        "groupId": { "type": "string" },
+        "scoutId": { "type": "string" },
+        "scoutName": { "type": "string" },
+        "year": { "type": "integer" },
+        "month": { "type": "integer" },
+        "commitmentScore": { "type": "integer" },
+        "disciplineScore": { "type": "integer" },
+        "participationScore": { "type": "integer" },
+        "overallRating": { "type": "string", "enum": ["good", "average", "poor"] },
+        "notes": { "type": "string" },
+        "categoryId": { "type": "string", "enum": ["SCOUT"] },
+        "evaluatedBy": { "type": "string" },
+        "evaluatedByName": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["groupId", "scoutId", "scoutName", "year", "month", "commitmentScore", "disciplineScore", "participationScore", "overallRating", "evaluatedBy", "evaluatedByName", "createdAt", "updatedAt"]
+    },
+    "CareerEvent": {
+      "title": "CareerEvent",
+      "description": "Immutable milestone event in a scout career timeline.",
+      "type": "object",
+      "properties": {
+        "groupId": { "type": "string" },
+        "scoutId": { "type": "string" },
+        "scoutName": { "type": "string" },
+        "eventType": { "type": "string" },
+        "title": { "type": "string" },
+        "description": { "type": "string" },
+        "eventDate": { "type": "string" },
+        "categoryId": { "type": "string", "enum": ["SCOUT"] },
+        "recordedBy": { "type": "string" },
+        "recordedByName": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["groupId", "scoutId", "scoutName", "eventType", "title", "eventDate", "recordedBy", "recordedByName", "createdAt"]
+    },
+    "ScoutChallenge": {
+      "title": "ScoutChallenge",
+      "description": "Group challenge or achievement with points and completed scout IDs.",
+      "type": "object",
+      "properties": {
+        "groupId": { "type": "string" },
+        "title": { "type": "string" },
+        "description": { "type": "string" },
+        "points": { "type": "integer" },
+        "dueDate": { "type": "string" },
+        "completedScoutIds": { "type": "array" },
+        "status": { "type": "string", "enum": ["active", "completed", "archived"] },
+        "categoryId": { "type": "string", "enum": ["SCOUT"] },
+        "createdBy": { "type": "string" },
+        "createdByName": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["groupId", "title", "points", "status", "createdBy", "createdByName", "createdAt", "updatedAt"]
+    },
+    "ScoutTask": {
+      "title": "ScoutTask",
+      "description": "Scout group task or plan item with priority and phase.",
+      "type": "object",
+      "properties": {
+        "groupId": { "type": "string" },
+        "title": { "type": "string" },
+        "description": { "type": "string" },
+        "assigneeName": { "type": "string" },
+        "dueDate": { "type": "string" },
+        "priority": { "type": "string", "enum": ["low", "medium", "high"] },
+        "phase": { "type": "string", "enum": ["planning", "active", "completed", "cancelled"] },
+        "linkedActivityId": { "type": "string" },
+        "notes": { "type": "string" },
+        "categoryId": { "type": "string", "enum": ["SCOUT"] },
+        "createdBy": { "type": "string" },
+        "createdByName": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["groupId", "title", "priority", "phase", "createdBy", "createdByName", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -323,6 +453,26 @@
         "required": ["email", "role", "groupId", "addedBy", "createdAt", "updatedAt"]
       },
       "description": "Pre-authorized emails allowed to enter directly with verified Google email sign-in."
+    },
+    "/scoutBadges/{badgeId}": {
+      "schema": { "$ref": "#/entities/ScoutBadge" },
+      "description": "Badges and skills earned by scouts per group."
+    },
+    "/scoutEvaluations/{evalId}": {
+      "schema": { "$ref": "#/entities/ScoutEvaluation" },
+      "description": "Monthly scout evaluations per group."
+    },
+    "/careerEvents/{eventId}": {
+      "schema": { "$ref": "#/entities/CareerEvent" },
+      "description": "Scout career timeline milestones per group."
+    },
+    "/scoutChallenges/{challengeId}": {
+      "schema": { "$ref": "#/entities/ScoutChallenge" },
+      "description": "Scout challenges and achievements per group."
+    },
+    "/scoutTasks/{taskId}": {
+      "schema": { "$ref": "#/entities/ScoutTask" },
+      "description": "Scout group tasks and plans."
     }
   }
 }

@@ -16,8 +16,10 @@ import com.example.data.model.ORG_MOTTO_AR
 import com.example.data.model.ORG_NAME_AR
 import com.example.data.model.PRESEEDED_GROUPS
 import com.example.data.model.PaymentStatus
+import com.example.data.model.SafeUrlUtils
 import com.example.data.model.Scout
 import com.example.data.model.ScoutActivity
+import com.example.data.model.ScoutCategory
 import com.example.data.model.ScoutGroup
 import com.example.data.model.UserAccount
 import com.example.data.model.UserRole
@@ -42,7 +44,7 @@ import java.util.Locale
 import java.util.UUID
 
 class ScoutsRepository(
-    private val db: FirebaseFirestore
+    internal val db: FirebaseFirestore
 ) {
     private val auth = Firebase.auth
 
@@ -250,7 +252,7 @@ class ScoutsRepository(
                 after = "${newStatus.arabicLabel} - ${newRole.arabicLabel}"
             )
             emitNotification(
-                groupId = if (newGroupId.isBlank()) "all" else newGroupId,
+                groupId = if (newGroupId.isBlank()) "admin_only" else newGroupId,
                 title = "تحديث حالة حساب قائد",
                 body = "تم تغيير حالة الحساب إلى ${newStatus.arabicLabel} برتبة ${newRole.arabicLabel}",
                 type = "account",
@@ -261,6 +263,36 @@ class ScoutsRepository(
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteUserAccount(target: UserAccount, actor: UserAccount): Result<Unit> {
+        val targetUid = target.uid.ifBlank { target.id }
+        if (targetUid == actor.uid) {
+            return Result.failure(IllegalArgumentException("لا يمكن حذف حسابك الشخصي الحالي."))
+        }
+        if (actor.parsedRole != UserRole.GENERAL_SUPERVISOR) {
+            return Result.failure(IllegalStateException("حذف الحسابات متاح للمشرف العام فقط."))
+        }
+        return try {
+            requireUserId()
+            db.collection("users").document(targetUid).delete().await()
+            writeAuditLog(
+                actor = actor,
+                groupId = target.groupId.ifBlank { "all" },
+                groupName = groupDisplayName(target.groupId),
+                entityType = "user",
+                entityId = targetUid,
+                action = "حذف حساب مستخدم",
+                before = "${target.displayName} (${target.email}) - ${target.parsedRole.arabicLabel}",
+                after = "تم الحذف نهائياً"
+            )
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, "users/$targetUid")
             Result.failure(e)
         }
     }
@@ -327,7 +359,7 @@ class ScoutsRepository(
                 after = "$emailKey - ${role.arabicLabel}"
             )
             emitNotification(
-                groupId = if (cleanGroupId.isBlank()) "all" else cleanGroupId,
+                groupId = if (cleanGroupId.isBlank()) "admin_only" else cleanGroupId,
                 title = if (existing.exists()) "تحديث صلاحية بريد معتمد" else "إضافة بريد مرخّص به",
                 body = "البريد $emailKey مُرخّص برتبة ${role.arabicLabel}",
                 type = "account",
@@ -447,7 +479,16 @@ class ScoutsRepository(
         val path = "scouts/$docId"
         return try {
             val uid = requireUserId()
-            val code = "MW-${(1000..9999).random()}"
+            // Collision check for unique scoutCode within the group
+            val existingCodes = try {
+                db.collection("scouts").whereEqualTo("groupId", scout.groupId).get().await()
+                    .documents.mapNotNull { it.getString("scoutCode") }.toSet()
+            } catch (_: Exception) { emptySet() }
+            var code = "MW-${(1000..9999).random()}"
+            repeat(8) {
+                if (code in existingCodes) code = "MW-${(10000..99999).random()}"
+            }
+            val joinDate = scout.joinDate.ifBlank { FormatUtils.todayIso() }
             val payload = mapOf(
                 "scoutCode" to code,
                 "fullName" to scout.fullName.trim(),
@@ -455,10 +496,11 @@ class ScoutsRepository(
                 "phone" to scout.phone.trim(),
                 "guardianName" to scout.guardianName.trim(),
                 "guardianPhone" to scout.guardianPhone.trim(),
-                "joinDate" to scout.joinDate.ifBlank { FormatUtils.todayIso() },
+                "joinDate" to joinDate,
                 "groupId" to scout.groupId,
                 "groupName" to groupDisplayName(scout.groupId),
                 "scoutLevel" to scout.scoutLevel,
+                "categoryId" to ScoutCategory.SCOUT.raw,
                 "specialty" to scout.specialty.trim(),
                 "notes" to scout.notes.trim(),
                 "photoUrl" to scout.photoUrl.trim(),
@@ -473,6 +515,24 @@ class ScoutsRepository(
                 "updatedAt" to FieldValue.serverTimestamp()
             )
             db.collection("scouts").document(docId).set(payload).await()
+            // Auto-record join event in scout career timeline
+            runCatching {
+                db.collection("careerEvents").document("car_join_$docId").set(
+                    mapOf(
+                        "groupId" to scout.groupId,
+                        "scoutId" to docId,
+                        "scoutName" to scout.fullName.trim().take(120),
+                        "eventType" to "join",
+                        "title" to "انضمام إلى ${groupDisplayName(scout.groupId)}",
+                        "description" to "الرمز الكشفي: $code",
+                        "eventDate" to joinDate,
+                        "categoryId" to ScoutCategory.SCOUT.raw,
+                        "recordedBy" to uid,
+                        "recordedByName" to actor.displayName.ifBlank { "قائد" },
+                        "createdAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
             writeAuditLog(
                 actor, scout.groupId, groupDisplayName(scout.groupId),
                 "scout", docId, "إضافة كشاف جديد",
@@ -490,6 +550,26 @@ class ScoutsRepository(
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteScout(scout: Scout, actor: UserAccount): Result<Unit> {
+        val path = "scouts/${scout.id}"
+        return try {
+            requireUserId()
+            db.collection("scouts").document(scout.id).delete().await()
+            writeAuditLog(
+                actor, scout.groupId, groupDisplayName(scout.groupId),
+                "scout", scout.id, "حذف فرد (كشاف)",
+                "${scout.fullName} (${scout.scoutCode}) — ${scout.groupName}",
+                "تم الحذف"
+            )
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
             Result.failure(e)
         }
     }
@@ -547,6 +627,26 @@ class ScoutsRepository(
                 updated.status != existingScout.status -> if (updated.status == "archived") "أرشفة كشاف" else "استعادة كشاف"
                 else -> "تعديل بيانات كشاف"
             }
+            if (updated.groupId != existingScout.groupId) {
+                runCatching {
+                    val uid = auth.currentUser?.uid ?: actor.uid
+                    db.collection("careerEvents").document("car_tr_${java.util.UUID.randomUUID().toString().replace("-", "").take(10)}").set(
+                        mapOf(
+                            "groupId" to updated.groupId,
+                            "scoutId" to existingScout.id,
+                            "scoutName" to updated.fullName.trim().take(120),
+                            "eventType" to "transfer",
+                            "title" to "نقل من ${existingScout.groupName} إلى ${groupDisplayName(updated.groupId)}",
+                            "description" to "توثيق انتقال تلقائي",
+                            "eventDate" to FormatUtils.todayIso(),
+                            "categoryId" to ScoutCategory.SCOUT.raw,
+                            "recordedBy" to uid,
+                            "recordedByName" to actor.displayName.ifBlank { "قائد" },
+                            "createdAt" to FieldValue.serverTimestamp()
+                        )
+                    ).await()
+                }
+            }
             writeAuditLog(
                 actor, updated.groupId, groupDisplayName(updated.groupId),
                 "scout", existingScout.id, action,
@@ -600,9 +700,13 @@ class ScoutsRepository(
         sessionTime: String,
         location: String,
         notes: String,
-        records: List<Triple<Scout, String, String>>, // Scout, statusRaw, note
+        records: List<Triple<Scout, String, String>>, // Scout, statusRaw, note/excuseReason
         actor: UserAccount,
-        existingSessionId: String? = null
+        existingSessionId: String? = null,
+        sessionType: String = "meeting",
+        activityId: String = "",
+        excuseReasons: Map<String, String> = emptyMap(),
+        ratings: Map<String, String> = emptyMap()
     ): Result<Unit> {
         val sessionId = existingSessionId ?: "att_${UUID.randomUUID().toString().replace("-", "").take(14)}"
         return try {
@@ -624,6 +728,9 @@ class ScoutsRepository(
                         "sessionTime" to sessionTime,
                         "location" to location.trim(),
                         "notes" to notes.trim(),
+                        "sessionType" to sessionType.takeIf { it in listOf("meeting", "activity") }.orEmpty().ifBlank { "meeting" },
+                        "activityId" to activityId.trim(),
+                        "categoryId" to ScoutCategory.SCOUT.raw,
                         "presentCount" to present,
                         "absentCount" to absent,
                         "excusedCount" to excused,
@@ -642,6 +749,9 @@ class ScoutsRepository(
                         "sessionTime" to sessionTime,
                         "location" to location.trim(),
                         "notes" to notes.trim(),
+                        "sessionType" to sessionType.takeIf { it in listOf("meeting", "activity") }.orEmpty().ifBlank { "meeting" },
+                        "activityId" to activityId.trim(),
+                        "categoryId" to ScoutCategory.SCOUT.raw,
                         "presentCount" to present,
                         "absentCount" to absent,
                         "excusedCount" to excused,
@@ -652,7 +762,6 @@ class ScoutsRepository(
                 )
             }
 
-            // Query existing record IDs when editing so we use update() and preserve immutable fields (createdAt, sessionId, groupId, scoutId)
             val existingRecordIds = if (existingSessionId != null) {
                 db.collection("attendanceRecords")
                     .whereEqualTo("sessionId", existingSessionId)
@@ -666,16 +775,23 @@ class ScoutsRepository(
                 emptySet()
             }
 
-            // Deterministic document ID (${sessionId}_${scoutId}) mathematically prevents duplicates
             records.forEach { (scout, statusRaw, note) ->
                 val recId = "${sessionId}_${scout.id}"
                 val recRef = db.collection("attendanceRecords").document(recId)
+                val excuseReason = if (statusRaw == "excused") {
+                    (excuseReasons[scout.id] ?: note).trim().take(300)
+                } else ""
+                val rating = ratings[scout.id]?.takeIf { it in listOf("good", "average", "poor") } ?: ""
                 if (recId in existingRecordIds) {
                     batch.update(
                         recRef,
                         mapOf(
                             "status" to statusRaw,
                             "notes" to note.trim(),
+                            "excuseReason" to excuseReason,
+                            "rating" to rating,
+                            "activityId" to activityId.trim(),
+                            "scoutName" to scout.fullName,
                             "recordedBy" to uid,
                             "recordedByName" to actorName,
                             "updatedAt" to FieldValue.serverTimestamp()
@@ -692,6 +808,10 @@ class ScoutsRepository(
                             "sessionDate" to sessionDate,
                             "status" to statusRaw,
                             "notes" to note.trim(),
+                            "excuseReason" to excuseReason,
+                            "rating" to rating,
+                            "activityId" to activityId.trim(),
+                            "categoryId" to ScoutCategory.SCOUT.raw,
                             "recordedBy" to uid,
                             "recordedByName" to actorName,
                             "createdAt" to FieldValue.serverTimestamp(),
@@ -706,12 +826,12 @@ class ScoutsRepository(
                 actor, groupId, groupDisplayName(groupId),
                 "attendance", sessionId,
                 if (existingSessionId == null) "تسجيل حضور وغياب" else "تعديل سجل حضور وغياب",
-                "", "$title — حاضر: $present | غائب: $absent | معتذر: $excused"
+                "", "$title — حاضر: $present | غائب: $absent | مجاز/معتذر: $excused"
             )
             emitNotification(
                 groupId,
                 "ملخص حضور: $title",
-                "حاضر: $present | غائب: $absent | معتذر: $excused (${groupDisplayName(groupId)})",
+                "حاضر: $present | غائب: $absent | مجاز/معتذر: $excused (${groupDisplayName(groupId)})",
                 "attendance",
                 listOf(UserRole.GENERAL_SUPERVISOR.name, UserRole.CATEGORY_LEADER.name, UserRole.GROUP_LEADER.name)
             )
@@ -720,6 +840,32 @@ class ScoutsRepository(
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.WRITE, "attendanceSessions/$sessionId")
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteAttendanceSession(session: AttendanceSession, actor: UserAccount): Result<Unit> {
+        return try {
+            requireUserId()
+            val recordsSnap = db.collection("attendanceRecords")
+                .whereEqualTo("sessionId", session.id)
+                .whereEqualTo("groupId", session.groupId)
+                .get()
+                .await()
+            val batch = db.batch()
+            recordsSnap.documents.forEach { batch.delete(it.reference) }
+            batch.delete(db.collection("attendanceSessions").document(session.id))
+            batch.commit().await()
+            writeAuditLog(
+                actor, session.groupId, groupDisplayName(session.groupId),
+                "attendance", session.id, "حذف جلسة حضور",
+                "${session.title} (${session.sessionDate})", "تم الحذف مع ${recordsSnap.size()} سجل"
+            )
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, "attendanceSessions/${session.id}")
             Result.failure(e)
         }
     }
@@ -801,6 +947,9 @@ class ScoutsRepository(
                         "participantNames" to activity.participantNames.take(500),
                         "photoUrls" to activity.photoUrls.take(10),
                         "status" to activity.status,
+                        "phase" to activity.phase.ifBlank { "active" },
+                        "pdfReportUrl" to activity.pdfReportUrl.trim().take(500),
+                        "pdfReportTitle" to activity.pdfReportTitle.trim().take(160),
                         "version" to remoteVersion + 1L,
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
@@ -817,6 +966,37 @@ class ScoutsRepository(
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, if (isNew) OperationType.CREATE else OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteActivity(activity: ScoutActivity, actor: UserAccount): Result<Unit> {
+        return try {
+            requireUserId()
+            if (activity.linkedSessionId.isNotBlank()) {
+                val recordsSnap = db.collection("attendanceRecords")
+                    .whereEqualTo("sessionId", activity.linkedSessionId)
+                    .whereEqualTo("groupId", activity.groupId)
+                    .get()
+                    .await()
+                val batch = db.batch()
+                recordsSnap.documents.forEach { batch.delete(it.reference) }
+                batch.delete(db.collection("attendanceSessions").document(activity.linkedSessionId))
+                batch.delete(db.collection("activities").document(activity.id))
+                batch.commit().await()
+            } else {
+                db.collection("activities").document(activity.id).delete().await()
+            }
+            writeAuditLog(
+                actor, activity.groupId, groupDisplayName(activity.groupId),
+                "activity", activity.id, "حذف نشاط كشفي",
+                "${activity.title} (${activity.activityDate})", "تم الحذف"
+            )
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, "activities/${activity.id}")
             Result.failure(e)
         }
     }
@@ -853,7 +1033,16 @@ class ScoutsRepository(
     }
 
     suspend fun recordFundPayment(payment: FundPayment, actor: UserAccount): Result<Unit> {
-        val docId = "pay_${UUID.randomUUID().toString().replace("-", "").take(14)}"
+        if (!SafeUrlUtils.isAllowedPdfUrl(payment.pdfReportUrl)) {
+            return Result.failure(IllegalArgumentException("رابط PDF يجب أن يبدأ بـ https://"))
+        }
+        val periodKey = "${payment.groupId}_${payment.scoutId}_${payment.year}_${payment.month}_${payment.week}"
+        val isCorrection = payment.correctionOfId.isNotBlank()
+        val docId = if (isCorrection) {
+            "pay_${UUID.randomUUID().toString().replace("-", "").take(14)}"
+        } else {
+            "pay_${FormatUtils.sanitizeId(periodKey)}"
+        }
         val path = "fundPayments/$docId"
         return try {
             val uid = requireUserId()
@@ -861,7 +1050,16 @@ class ScoutsRepository(
             if ((status == PaymentStatus.PAID || status == PaymentStatus.PARTIAL) && payment.amountIqd !in 1000L..30000L) {
                 return Result.failure(IllegalArgumentException("المبلغ يجب أن يكون بين 1,000 و 30,000 دينار عراقي."))
             }
-            val periodKey = "${payment.groupId}_${payment.scoutId}_${payment.year}_${payment.month}_${payment.week}"
+            // Deterministic duplicate guard for non-correction payments
+            if (!isCorrection) {
+                val existing = db.collection("fundPayments").document(docId).get().await()
+                if (existing.exists() && existing.getBoolean("voided") != true) {
+                    return Result.failure(IllegalStateException("يوجد اشتراك مسجّل مسبقاً لهذا الكشاف في نفس الفترة. يرجى إلغاؤه أولاً أو تسجيل سجل تصحيح."))
+                }
+            }
+            val receiptNo = payment.receiptNumber.ifBlank {
+                "MW-${payment.year}${payment.month.toString().padStart(2, '0')}-${docId.takeLast(5).uppercase(Locale.US)}"
+            }
             val payload = mapOf(
                 "groupId" to payment.groupId,
                 "scoutId" to payment.scoutId,
@@ -875,6 +1073,11 @@ class ScoutsRepository(
                 "periodKey" to periodKey,
                 "correctionOfId" to payment.correctionOfId,
                 "notes" to payment.notes.trim(),
+                "voided" to false,
+                "voidReason" to "",
+                "receiptNumber" to receiptNo,
+                "pdfReportUrl" to payment.pdfReportUrl.trim().take(500),
+                "categoryId" to ScoutCategory.SCOUT.raw,
                 "recordedBy" to uid,
                 "recordedByName" to actor.displayName.ifBlank { "قائد" },
                 "createdAt" to FieldValue.serverTimestamp(),
@@ -884,7 +1087,7 @@ class ScoutsRepository(
             writeAuditLog(
                 actor, payment.groupId, groupDisplayName(payment.groupId),
                 "fundPayment", docId,
-                if (payment.correctionOfId.isNotBlank()) "سجل تصحيح مالي" else "تسجيل اشتراك مالي",
+                if (isCorrection) "سجل تصحيح مالي" else "تسجيل اشتراك مالي",
                 payment.correctionOfId,
                 "${payment.scoutName} | ${FormatUtils.formatIqd(payment.amountIqd)} | ${status.arabicLabel}"
             )
@@ -898,6 +1101,9 @@ class ScoutsRepository(
     }
 
     suspend fun recordFundExpense(expense: FundExpense, actor: UserAccount): Result<Unit> {
+        if (!SafeUrlUtils.isAllowedPdfUrl(expense.pdfReportUrl)) {
+            return Result.failure(IllegalArgumentException("رابط تقرير PDF يجب أن يبدأ بـ https://"))
+        }
         val docId = "exp_${UUID.randomUUID().toString().replace("-", "").take(14)}"
         val path = "fundExpenses/$docId"
         return try {
@@ -912,8 +1118,13 @@ class ScoutsRepository(
                 "expenseDate" to expense.expenseDate.ifBlank { FormatUtils.todayIso() },
                 "responsibleName" to expense.responsibleName.trim().ifBlank { actor.displayName },
                 "receiptUrl" to expense.receiptUrl.trim(),
+                "pdfReportUrl" to expense.pdfReportUrl.trim().take(500),
+                "pdfReportTitle" to expense.pdfReportTitle.trim().take(160),
                 "correctionOfId" to expense.correctionOfId,
                 "notes" to expense.notes.trim(),
+                "voided" to false,
+                "voidReason" to "",
+                "categoryId" to ScoutCategory.SCOUT.raw,
                 "recordedBy" to uid,
                 "recordedByName" to actor.displayName.ifBlank { "قائد" },
                 "createdAt" to FieldValue.serverTimestamp(),
@@ -932,6 +1143,100 @@ class ScoutsRepository(
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun voidFundPayment(payment: FundPayment, reason: String, actor: UserAccount): Result<Unit> {
+        val cleanReason = reason.trim().ifBlank { "إلغاء إداري" }.take(300)
+        return try {
+            requireUserId()
+            db.collection("fundPayments").document(payment.id).update(
+                mapOf(
+                    "voided" to true,
+                    "voidReason" to cleanReason,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            writeAuditLog(
+                actor, payment.groupId, groupDisplayName(payment.groupId),
+                "fundPayment", payment.id, "إلغاء وصل اشتراك مالي",
+                "${payment.scoutName} | ${FormatUtils.formatIqd(payment.amountIqd)}",
+                "ملغي — السبب: $cleanReason"
+            )
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, "fundPayments/${payment.id}")
+            Result.failure(e)
+        }
+    }
+
+    suspend fun voidFundExpense(expense: FundExpense, reason: String, actor: UserAccount): Result<Unit> {
+        val cleanReason = reason.trim().ifBlank { "إلغاء إداري" }.take(300)
+        return try {
+            requireUserId()
+            db.collection("fundExpenses").document(expense.id).update(
+                mapOf(
+                    "voided" to true,
+                    "voidReason" to cleanReason,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            writeAuditLog(
+                actor, expense.groupId, groupDisplayName(expense.groupId),
+                "fundExpense", expense.id, "إلغاء مصروف مالي",
+                "${expense.reason} | ${FormatUtils.formatIqd(expense.amountIqd)}",
+                "ملغي — السبب: $cleanReason"
+            )
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, "fundExpenses/${expense.id}")
+            Result.failure(e)
+        }
+    }
+
+    suspend fun hardDeleteVoidedPayment(payment: FundPayment, actor: UserAccount): Result<Unit> {
+        if (!payment.voided || actor.parsedRole != UserRole.GENERAL_SUPERVISOR) {
+            return Result.failure(IllegalStateException("الحذف النهائي متاح للمشرف العام فقط وللسجلات الملغاة مسبقاً."))
+        }
+        return try {
+            requireUserId()
+            db.collection("fundPayments").document(payment.id).delete().await()
+            writeAuditLog(
+                actor, payment.groupId, groupDisplayName(payment.groupId),
+                "fundPayment", payment.id, "حذف نهائي لسجل مالي ملغى",
+                "${payment.scoutName} | ${FormatUtils.formatIqd(payment.amountIqd)}", "تم الحذف النهائي"
+            )
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, "fundPayments/${payment.id}")
+            Result.failure(e)
+        }
+    }
+
+    suspend fun hardDeleteVoidedExpense(expense: FundExpense, actor: UserAccount): Result<Unit> {
+        if (!expense.voided || actor.parsedRole != UserRole.GENERAL_SUPERVISOR) {
+            return Result.failure(IllegalStateException("الحذف النهائي متاح للمشرف العام فقط وللسجلات الملغاة مسبقاً."))
+        }
+        return try {
+            requireUserId()
+            db.collection("fundExpenses").document(expense.id).delete().await()
+            writeAuditLog(
+                actor, expense.groupId, groupDisplayName(expense.groupId),
+                "fundExpense", expense.id, "حذف نهائي لمصروف ملغى",
+                "${expense.reason} | ${FormatUtils.formatIqd(expense.amountIqd)}", "تم الحذف النهائي"
+            )
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, "fundExpenses/${expense.id}")
             Result.failure(e)
         }
     }
@@ -1085,26 +1390,35 @@ class ScoutsRepository(
             val operations = mutableListOf<Pair<String, Map<String, Any>>>()
             var scoutsCount = 0
             var sessionsCount = 0
+            var recordsCount = 0
             var activitiesCount = 0
             var paymentsCount = 0
             var expensesCount = 0
+            var growthCount = 0
             var skippedCount = 0
+
+            fun strList(o: JSONObject, key: String, max: Int): List<String> =
+                o.optJSONArray(key)?.let { arr ->
+                    (0 until arr.length()).mapNotNull { idx -> arr.optString(idx).takeIf { it.isNotBlank() } }.take(max)
+                } ?: emptyList()
+
+            fun safeDocId(o: JSONObject, fallback: String): String {
+                val raw = o.optString("id").trim()
+                return if (raw.isNotBlank() && raw.length <= 128 && idRegex.matches(raw)) raw else FormatUtils.sanitizeId(fallback)
+            }
 
             root.optJSONArray("scouts")?.let { arr ->
                 for (i in 0 until arr.length()) {
                     val o = arr.optJSONObject(i) ?: continue
                     val fullName = o.optString("fullName").trim()
                     val gid = o.optString("groupId").trim()
-                    if (fullName.length < 2 || gid !in validGroupIds) {
-                        skippedCount++
-                        continue
-                    }
+                    if (fullName.length < 2 || gid !in validGroupIds) { skippedCount++; continue }
                     val code = o.optString("scoutCode").trim().takeIf { it.length in 2..40 }
                         ?: "MW-${(1000..9999).random()}"
                     val birthDate = o.optString("birthDate").trim().takeIf { it.length in 8..20 } ?: "2012-01-01"
                     val joinDate = o.optString("joinDate").trim().takeIf { it.length in 8..20 } ?: FormatUtils.todayIso()
                     val status = o.optString("status").trim().takeIf { it == "active" || it == "archived" } ?: "active"
-                    val docId = "sc_rst_${UUID.randomUUID().toString().replace("-", "").take(12)}"
+                    val docId = safeDocId(o, "sc_rst_${gid}_${code}")
                     operations.add(
                         "scouts/$docId" to mapOf(
                             "scoutCode" to code,
@@ -1117,13 +1431,14 @@ class ScoutsRepository(
                             "groupId" to gid,
                             "groupName" to groupDisplayName(gid),
                             "scoutLevel" to "SCOUT",
+                            "categoryId" to ScoutCategory.SCOUT.raw,
                             "specialty" to o.optString("specialty").trim().take(120),
                             "notes" to o.optString("notes").trim().take(1000),
                             "photoUrl" to "",
                             "status" to status,
-                            "previousGroups" to emptyList<String>(),
-                            "previousLevels" to emptyList<String>(),
-                            "transferDates" to emptyList<String>(),
+                            "previousGroups" to strList(o, "previousGroups", 30),
+                            "previousLevels" to strList(o, "previousLevels", 30),
+                            "transferDates" to strList(o, "transferDates", 30),
                             "createdBy" to uid,
                             "createdByName" to actorName,
                             "version" to 1,
@@ -1141,11 +1456,8 @@ class ScoutsRepository(
                     val title = o.optString("title").trim()
                     val gid = o.optString("groupId").trim()
                     val date = o.optString("sessionDate").trim()
-                    if (title.length < 2 || gid !in validGroupIds || date.length !in 8..20) {
-                        skippedCount++
-                        continue
-                    }
-                    val docId = "att_rst_${UUID.randomUUID().toString().replace("-", "").take(12)}"
+                    if (title.length < 2 || gid !in validGroupIds || date.length !in 8..20) { skippedCount++; continue }
+                    val docId = safeDocId(o, "att_rst_${gid}_${date}_${title.hashCode()}")
                     operations.add(
                         "attendanceSessions/$docId" to mapOf(
                             "groupId" to gid,
@@ -1154,6 +1466,9 @@ class ScoutsRepository(
                             "sessionTime" to o.optString("sessionTime").trim().ifBlank { "16:00" }.take(20),
                             "location" to o.optString("location").trim().take(160),
                             "notes" to o.optString("notes").trim().take(1000),
+                            "sessionType" to o.optString("sessionType").takeIf { it in listOf("meeting", "activity") }.orEmpty().ifBlank { "meeting" },
+                            "activityId" to o.optString("activityId").trim().take(128),
+                            "categoryId" to ScoutCategory.SCOUT.raw,
                             "presentCount" to o.optInt("presentCount", 0).coerceIn(0, 2000),
                             "absentCount" to o.optInt("absentCount", 0).coerceIn(0, 2000),
                             "excusedCount" to o.optInt("excusedCount", 0).coerceIn(0, 2000),
@@ -1167,24 +1482,49 @@ class ScoutsRepository(
                 }
             }
 
+            root.optJSONArray("attendanceRecords")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val gid = o.optString("groupId").trim()
+                    val sessionId = o.optString("sessionId").trim()
+                    val scoutId = o.optString("scoutId").trim()
+                    val date = o.optString("sessionDate").trim()
+                    val statusRaw = o.optString("status").takeIf { it in listOf("present", "absent", "excused") } ?: "absent"
+                    if (gid !in validGroupIds || !idRegex.matches(sessionId) || !idRegex.matches(scoutId) || date.length !in 8..20) { skippedCount++; continue }
+                    val docId = safeDocId(o, "${sessionId}_${scoutId}")
+                    operations.add(
+                        "attendanceRecords/$docId" to mapOf(
+                            "sessionId" to sessionId,
+                            "groupId" to gid,
+                            "scoutId" to scoutId,
+                            "scoutName" to o.optString("scoutName").trim().ifBlank { "كشاف" }.take(120),
+                            "sessionDate" to date,
+                            "status" to statusRaw,
+                            "notes" to o.optString("notes").trim().take(500),
+                            "excuseReason" to o.optString("excuseReason").trim().take(300),
+                            "rating" to o.optString("rating").takeIf { it in listOf("", "good", "average", "poor") }.orEmpty(),
+                            "activityId" to o.optString("activityId").trim().take(128),
+                            "categoryId" to ScoutCategory.SCOUT.raw,
+                            "recordedBy" to uid,
+                            "recordedByName" to actorName,
+                            "createdAt" to FieldValue.serverTimestamp(),
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                    recordsCount++
+                }
+            }
+
             root.optJSONArray("activities")?.let { arr ->
                 for (i in 0 until arr.length()) {
                     val o = arr.optJSONObject(i) ?: continue
                     val title = o.optString("title").trim()
                     val gid = o.optString("groupId").trim()
                     val date = o.optString("activityDate").trim()
-                    if (title.length < 2 || gid !in validGroupIds || date.length !in 8..20) {
-                        skippedCount++
-                        continue
-                    }
-                    val pIds = o.optJSONArray("participantIds")?.let { pArr ->
-                        (0 until pArr.length()).mapNotNull { idx -> pArr.optString(idx).takeIf { it.isNotBlank() } }.take(500)
-                    } ?: emptyList()
-                    val pNames = o.optJSONArray("participantNames")?.let { pArr ->
-                        (0 until pArr.length()).mapNotNull { idx -> pArr.optString(idx).takeIf { it.isNotBlank() } }.take(500)
-                    } ?: emptyList()
+                    if (title.length < 2 || gid !in validGroupIds || date.length !in 8..20) { skippedCount++; continue }
                     val status = o.optString("status").trim().takeIf { it == "active" || it == "archived" } ?: "active"
-                    val docId = "act_rst_${UUID.randomUUID().toString().replace("-", "").take(12)}"
+                    val pdfUrl = o.optString("pdfReportUrl").trim().takeIf { SafeUrlUtils.isAllowedPdfUrl(it) }.orEmpty()
+                    val docId = safeDocId(o, "act_rst_${gid}_${date}_${title.hashCode()}")
                     operations.add(
                         "activities/$docId" to mapOf(
                             "groupId" to gid,
@@ -1196,10 +1536,18 @@ class ScoutsRepository(
                             "endTime" to o.optString("endTime").trim().ifBlank { "18:00" }.take(20),
                             "description" to o.optString("description").trim().take(2000),
                             "notes" to o.optString("notes").trim().take(1000),
-                            "participantIds" to pIds,
-                            "participantNames" to pNames,
+                            "participantIds" to strList(o, "participantIds", 500),
+                            "participantNames" to strList(o, "participantNames", 500),
                             "photoUrls" to emptyList<String>(),
                             "status" to status,
+                            "phase" to o.optString("phase").takeIf { it in listOf("planning", "active", "completed", "cancelled") }.orEmpty().ifBlank { "active" },
+                            "categoryId" to ScoutCategory.SCOUT.raw,
+                            "linkedSessionId" to o.optString("linkedSessionId").trim().take(128),
+                            "presentCount" to o.optInt("presentCount", 0).coerceIn(0, 2000),
+                            "absentCount" to o.optInt("absentCount", 0).coerceIn(0, 2000),
+                            "excusedCount" to o.optInt("excusedCount", 0).coerceIn(0, 2000),
+                            "pdfReportUrl" to pdfUrl,
+                            "pdfReportTitle" to o.optString("pdfReportTitle").trim().take(160),
                             "createdBy" to uid,
                             "createdByName" to actorName,
                             "version" to 1,
@@ -1217,9 +1565,7 @@ class ScoutsRepository(
                     val gid = o.optString("groupId").trim()
                     val scoutId = o.optString("scoutId").trim()
                     val scoutName = o.optString("scoutName").trim()
-                    val statusRaw = o.optString("status").trim().takeIf {
-                        it in listOf("paid", "unpaid", "partial", "exempt")
-                    } ?: "paid"
+                    val statusRaw = o.optString("status").trim().takeIf { it in listOf("paid", "unpaid", "partial", "exempt") } ?: "paid"
                     val amount = o.optLong("amountIqd", 0L)
                     val year = o.optInt("year", FormatUtils.currentYear())
                     val month = o.optInt("month", FormatUtils.currentMonth())
@@ -1228,12 +1574,9 @@ class ScoutsRepository(
                     val validAmount = if (statusRaw == "paid" || statusRaw == "partial") amount in 1000L..30000L else amount in 0L..30000L
                     if (gid !in validGroupIds || !idRegex.matches(scoutId) || scoutName.isBlank() ||
                         !validAmount || year !in 2020..2100 || month !in 1..12 || week !in 0..4 || payDate.length !in 8..20
-                    ) {
-                        skippedCount++
-                        continue
-                    }
-                    val docId = "pay_rst_${UUID.randomUUID().toString().replace("-", "").take(12)}"
+                    ) { skippedCount++; continue }
                     val periodKey = "${gid}_${scoutId}_${year}_${month}_${week}"
+                    val docId = safeDocId(o, "pay_${periodKey}")
                     operations.add(
                         "fundPayments/$docId" to mapOf(
                             "groupId" to gid,
@@ -1246,8 +1589,13 @@ class ScoutsRepository(
                             "status" to statusRaw,
                             "paymentDate" to payDate,
                             "periodKey" to periodKey.take(180),
-                            "correctionOfId" to "",
+                            "correctionOfId" to o.optString("correctionOfId").trim().take(128),
                             "notes" to o.optString("notes").trim().take(500),
+                            "voided" to o.optBoolean("voided", false),
+                            "voidReason" to o.optString("voidReason").trim().take(300),
+                            "receiptNumber" to o.optString("receiptNumber").trim().take(80),
+                            "pdfReportUrl" to o.optString("pdfReportUrl").trim().takeIf { SafeUrlUtils.isAllowedPdfUrl(it) }.orEmpty(),
+                            "categoryId" to ScoutCategory.SCOUT.raw,
                             "recordedBy" to uid,
                             "recordedByName" to actorName,
                             "createdAt" to FieldValue.serverTimestamp(),
@@ -1265,11 +1613,8 @@ class ScoutsRepository(
                     val reason = o.optString("reason").trim()
                     val amount = o.optLong("amountIqd", 0L)
                     val expDate = o.optString("expenseDate").trim()
-                    if (gid !in validGroupIds || reason.length < 2 || amount !in 100L..100000000L || expDate.length !in 8..20) {
-                        skippedCount++
-                        continue
-                    }
-                    val docId = "exp_rst_${UUID.randomUUID().toString().replace("-", "").take(12)}"
+                    if (gid !in validGroupIds || reason.length < 2 || amount !in 100L..100000000L || expDate.length !in 8..20) { skippedCount++; continue }
+                    val docId = safeDocId(o, "exp_rst_${gid}_${expDate}_${reason.hashCode()}")
                     operations.add(
                         "fundExpenses/$docId" to mapOf(
                             "groupId" to gid,
@@ -1278,8 +1623,13 @@ class ScoutsRepository(
                             "expenseDate" to expDate,
                             "responsibleName" to o.optString("responsibleName").trim().ifBlank { actorName }.take(120),
                             "receiptUrl" to "",
-                            "correctionOfId" to "",
+                            "pdfReportUrl" to o.optString("pdfReportUrl").trim().takeIf { SafeUrlUtils.isAllowedPdfUrl(it) }.orEmpty(),
+                            "pdfReportTitle" to o.optString("pdfReportTitle").trim().take(160),
+                            "correctionOfId" to o.optString("correctionOfId").trim().take(128),
                             "notes" to o.optString("notes").trim().take(500),
+                            "voided" to o.optBoolean("voided", false),
+                            "voidReason" to o.optString("voidReason").trim().take(300),
+                            "categoryId" to ScoutCategory.SCOUT.raw,
                             "recordedBy" to uid,
                             "recordedByName" to actorName,
                             "createdAt" to FieldValue.serverTimestamp(),
@@ -1287,6 +1637,149 @@ class ScoutsRepository(
                         )
                     )
                     expensesCount++
+                }
+            }
+
+            root.optJSONArray("scoutBadges")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val gid = o.optString("groupId").trim()
+                    val scoutId = o.optString("scoutId").trim()
+                    val title = o.optString("badgeTitle").trim()
+                    if (gid !in validGroupIds || !idRegex.matches(scoutId) || title.length < 2) continue
+                    val docId = safeDocId(o, "bdg_rst_${scoutId}_${title.hashCode()}")
+                    operations.add(
+                        "scoutBadges/$docId" to mapOf(
+                            "groupId" to gid,
+                            "scoutId" to scoutId,
+                            "scoutName" to o.optString("scoutName").ifBlank { "كشاف" }.take(120),
+                            "badgeTitle" to title.take(120),
+                            "category" to o.optString("category").ifBlank { "مهارة كشفية" }.take(80),
+                            "earnedDate" to (o.optString("earnedDate").takeIf { it.length in 8..20 } ?: FormatUtils.todayIso()),
+                            "notes" to o.optString("notes").take(500),
+                            "categoryId" to ScoutCategory.SCOUT.raw,
+                            "awardedBy" to uid,
+                            "awardedByName" to actorName,
+                            "createdAt" to FieldValue.serverTimestamp(),
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                    growthCount++
+                }
+            }
+
+            root.optJSONArray("scoutEvaluations")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val gid = o.optString("groupId").trim()
+                    val scoutId = o.optString("scoutId").trim()
+                    val year = o.optInt("year", FormatUtils.currentYear())
+                    val month = o.optInt("month", FormatUtils.currentMonth())
+                    if (gid !in validGroupIds || !idRegex.matches(scoutId) || year !in 2020..2100 || month !in 1..12) continue
+                    val docId = safeDocId(o, "eval_${gid}_${scoutId}_${year}_${month}")
+                    operations.add(
+                        "scoutEvaluations/$docId" to mapOf(
+                            "groupId" to gid,
+                            "scoutId" to scoutId,
+                            "scoutName" to o.optString("scoutName").ifBlank { "كشاف" }.take(120),
+                            "year" to year,
+                            "month" to month,
+                            "commitmentScore" to o.optInt("commitmentScore", 3).coerceIn(1, 3),
+                            "disciplineScore" to o.optInt("disciplineScore", 3).coerceIn(1, 3),
+                            "participationScore" to o.optInt("participationScore", 3).coerceIn(1, 3),
+                            "overallRating" to o.optString("overallRating").takeIf { it in listOf("good", "average", "poor") }.orEmpty().ifBlank { "good" },
+                            "notes" to o.optString("notes").take(500),
+                            "categoryId" to ScoutCategory.SCOUT.raw,
+                            "evaluatedBy" to uid,
+                            "evaluatedByName" to actorName,
+                            "createdAt" to FieldValue.serverTimestamp(),
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                    growthCount++
+                }
+            }
+
+            root.optJSONArray("careerEvents")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val gid = o.optString("groupId").trim()
+                    val scoutId = o.optString("scoutId").trim()
+                    val title = o.optString("title").trim()
+                    if (gid !in validGroupIds || !idRegex.matches(scoutId) || title.length < 2) continue
+                    val docId = safeDocId(o, "car_rst_${scoutId}_${title.hashCode()}")
+                    operations.add(
+                        "careerEvents/$docId" to mapOf(
+                            "groupId" to gid,
+                            "scoutId" to scoutId,
+                            "scoutName" to o.optString("scoutName").ifBlank { "كشاف" }.take(120),
+                            "eventType" to o.optString("eventType").ifBlank { "milestone" }.take(40),
+                            "title" to title.take(160),
+                            "description" to o.optString("description").take(600),
+                            "eventDate" to (o.optString("eventDate").takeIf { it.length in 8..20 } ?: FormatUtils.todayIso()),
+                            "categoryId" to ScoutCategory.SCOUT.raw,
+                            "recordedBy" to uid,
+                            "recordedByName" to actorName,
+                            "createdAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                    growthCount++
+                }
+            }
+
+            root.optJSONArray("scoutChallenges")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val gid = o.optString("groupId").trim()
+                    val title = o.optString("title").trim()
+                    if (gid !in validGroupIds || title.length < 2) continue
+                    val docId = safeDocId(o, "chl_rst_${gid}_${title.hashCode()}")
+                    operations.add(
+                        "scoutChallenges/$docId" to mapOf(
+                            "groupId" to gid,
+                            "title" to title.take(160),
+                            "description" to o.optString("description").take(800),
+                            "points" to o.optInt("points", 10).coerceIn(1, 1000),
+                            "dueDate" to o.optString("dueDate").take(20),
+                            "completedScoutIds" to strList(o, "completedScoutIds", 500),
+                            "status" to o.optString("status").takeIf { it in listOf("active", "completed", "archived") }.orEmpty().ifBlank { "active" },
+                            "categoryId" to ScoutCategory.SCOUT.raw,
+                            "createdBy" to uid,
+                            "createdByName" to actorName,
+                            "createdAt" to FieldValue.serverTimestamp(),
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                    growthCount++
+                }
+            }
+
+            root.optJSONArray("scoutTasks")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val gid = o.optString("groupId").trim()
+                    val title = o.optString("title").trim()
+                    if (gid !in validGroupIds || title.length < 2) continue
+                    val docId = safeDocId(o, "tsk_rst_${gid}_${title.hashCode()}")
+                    operations.add(
+                        "scoutTasks/$docId" to mapOf(
+                            "groupId" to gid,
+                            "title" to title.take(160),
+                            "description" to o.optString("description").take(800),
+                            "assigneeName" to o.optString("assigneeName").take(120),
+                            "dueDate" to o.optString("dueDate").take(20),
+                            "priority" to o.optString("priority").takeIf { it in listOf("low", "medium", "high") }.orEmpty().ifBlank { "medium" },
+                            "phase" to o.optString("phase").takeIf { it in listOf("planning", "active", "completed", "cancelled") }.orEmpty().ifBlank { "planning" },
+                            "linkedActivityId" to o.optString("linkedActivityId").take(128),
+                            "notes" to o.optString("notes").take(500),
+                            "categoryId" to ScoutCategory.SCOUT.raw,
+                            "createdBy" to uid,
+                            "createdByName" to actorName,
+                            "createdAt" to FieldValue.serverTimestamp(),
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                    growthCount++
                 }
             }
 
@@ -1302,7 +1795,7 @@ class ScoutsRepository(
                 batch.commit().await()
             }
 
-            val summary = "كشافون: $scoutsCount | اجتماعات: $sessionsCount | أنشطة: $activitiesCount | دفعات: $paymentsCount | مصروفات: $expensesCount" +
+            val summary = "كشافون: $scoutsCount | جلسات: $sessionsCount | حضور: $recordsCount | أنشطة: $activitiesCount | دفعات: $paymentsCount | مصروفات: $expensesCount | إضافية: $growthCount" +
                 if (skippedCount > 0) " | متخطى: $skippedCount" else ""
             writeAuditLog(
                 actor = actor,
@@ -1323,7 +1816,7 @@ class ScoutsRepository(
         }
     }
 
-    private suspend fun writeAuditLog(
+    internal suspend fun writeAuditLog(
         actor: UserAccount,
         groupId: String,
         groupName: String,
@@ -1355,7 +1848,7 @@ class ScoutsRepository(
         }
     }
 
-    private suspend fun emitNotification(
+    internal suspend fun emitNotification(
         groupId: String,
         title: String,
         body: String,

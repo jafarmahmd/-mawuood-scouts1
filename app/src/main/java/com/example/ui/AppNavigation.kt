@@ -1,6 +1,10 @@
 package com.example.ui
 
+import android.Manifest
+import android.os.Build
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -18,6 +22,7 @@ import androidx.compose.material.icons.outlined.Dashboard
 import androidx.compose.material.icons.outlined.EventAvailable
 import androidx.compose.material.icons.outlined.People
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.WorkspacePremium
 import androidx.compose.material.icons.rounded.AccountBalanceWallet
 import androidx.compose.material.icons.rounded.Assessment
 import androidx.compose.material.icons.rounded.CheckCircle
@@ -25,6 +30,7 @@ import androidx.compose.material.icons.rounded.Dashboard
 import androidx.compose.material.icons.rounded.EventAvailable
 import androidx.compose.material.icons.rounded.People
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.WorkspacePremium
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -73,9 +79,13 @@ import com.example.data.model.UserAccount
 import java.util.Locale
 import com.example.data.repository.ScoutsRepository
 import com.example.data.repository.signOutUser
+import com.example.data.util.AppPreferences
 import com.example.data.util.AppUpdateChecker
 import com.example.data.util.AppUpdateInfo
 import com.example.data.util.ConnectivityMonitor
+import com.example.data.util.ExportUtils
+import com.example.data.util.FormatUtils
+import com.example.data.util.LocalNotificationHelper
 import com.example.data.util.UiState
 import com.example.ui.components.EmptyStateView
 import com.example.ui.components.MawuoodLogo
@@ -86,10 +96,12 @@ import com.example.ui.screens.AttendanceScreen
 import com.example.ui.screens.AuthScreen
 import com.example.ui.screens.DashboardScreen
 import com.example.ui.screens.FundScreen
+import com.example.ui.screens.GrowthScreen
 import com.example.ui.screens.PendingApprovalScreen
 import com.example.ui.screens.ReportsScreen
 import com.example.ui.screens.ScoutsScreen
 import com.example.ui.screens.SplashScreen
+import kotlinx.coroutines.launch
 import com.example.ui.viewmodel.MainViewModel
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
@@ -107,6 +119,7 @@ private enum class AppTab(
     ATTENDANCE("الحضور", Icons.Rounded.CheckCircle, Icons.Outlined.CheckCircle),
     FUND("الصندوق", Icons.Rounded.AccountBalanceWallet, Icons.Outlined.AccountBalanceWallet, requiresFundRole = true),
     ACTIVITIES("الأنشطة", Icons.Rounded.EventAvailable, Icons.Outlined.EventAvailable),
+    GROWTH("التطوير", Icons.Rounded.WorkspacePremium, Icons.Outlined.WorkspacePremium),
     REPORTS("التقارير", Icons.Rounded.Assessment, Icons.Outlined.Assessment, requiresFundRole = true),
     ADMIN("الإدارة", Icons.Rounded.Settings, Icons.Outlined.Settings)
 }
@@ -196,6 +209,16 @@ private fun AuthenticatedAppShell(
     val profileSyncComplete by viewModel.profileSyncComplete.collectAsStateWithLifecycle()
     val notifications by viewModel.notifications.collectAsStateWithLifecycle()
     val auditLogs by viewModel.auditLogs.collectAsStateWithLifecycle()
+    val badges by viewModel.badges.collectAsStateWithLifecycle()
+    val evaluations by viewModel.evaluations.collectAsStateWithLifecycle()
+    val careerEvents by viewModel.careerEvents.collectAsStateWithLifecycle()
+    val challenges by viewModel.challenges.collectAsStateWithLifecycle()
+    val tasks by viewModel.tasks.collectAsStateWithLifecycle()
+
+    val appPreferences = remember(context) { AppPreferences(context) }
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { /* Permission result handled gracefully by LocalNotificationHelper */ }
 
     val snackbarHostState = remember { SnackbarHostState() }
     LaunchedEffect(Unit) {
@@ -262,9 +285,82 @@ private fun AuthenticatedAppShell(
 
             var currentTab by remember { mutableStateOf(AppTab.HOME) }
             var autoUpdateInfo by remember { mutableStateOf<AppUpdateInfo?>(null) }
+            var showWhatsNew by remember { mutableStateOf(false) }
             var checkedRepoOnce by remember { mutableStateOf("") }
+            var seededNotifications by remember { mutableStateOf(false) }
             val liveOrgName = settings?.orgName?.takeIf { it.isNotBlank() } ?: ORG_NAME_AR
             val configuredRepo = settings?.githubRepo?.trim().orEmpty()
+
+            // Request Android 13+ notification permission once when entering the app
+            LaunchedEffect(Unit) {
+                LocalNotificationHelper.ensureChannel(context)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                    !LocalNotificationHelper.hasNotificationPermission(context)
+                ) {
+                    notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                }
+            }
+
+            // One-time "What's New" dialog after every app versionCode update
+            LaunchedEffect(Unit) {
+                val lastSeen = appPreferences.getLastSeenVersionCode()
+                if (lastSeen < BuildConfig.VERSION_CODE) {
+                    showWhatsNew = true
+                }
+            }
+
+            // Real-time local notifications for new Firestore notification docs
+            LaunchedEffect(notifications) {
+                if (notifications.isEmpty()) return@LaunchedEffect
+                val storedEpoch = appPreferences.getLastNotifiedEpochMs()
+                val maxEpoch = notifications.mapNotNull { it.createdAt?.toDate()?.time }.maxOrNull() ?: 0L
+                if (!seededNotifications && storedEpoch == 0L) {
+                    seededNotifications = true
+                    if (maxEpoch > 0L) appPreferences.setLastNotifiedEpochMs(maxEpoch)
+                    return@LaunchedEffect
+                }
+                seededNotifications = true
+                val fresh = notifications.filter { (it.createdAt?.toDate()?.time ?: 0L) > storedEpoch }
+                if (fresh.isNotEmpty()) {
+                    fresh.sortedBy { it.createdAt?.toDate()?.time ?: 0L }.takeLast(3).forEach { n ->
+                        LocalNotificationHelper.showNotification(
+                            context = context,
+                            notificationKey = n.id.ifBlank { n.title + (n.createdAt?.seconds ?: 0L) },
+                            title = n.title.ifBlank { liveOrgName },
+                            body = n.body
+                        )
+                    }
+                    if (maxEpoch > storedEpoch) appPreferences.setLastNotifiedEpochMs(maxEpoch)
+                }
+            }
+
+            // Daily local automatic backup inside app-private filesDir/auto_backups/
+            LaunchedEffect(account.role, scouts.size, sessions.size, activities.size, payments.size) {
+                val canBackup = account.parsedRole.canViewAllGroups || account.parsedRole.canManageFund
+                val hasData = scouts.isNotEmpty() || sessions.isNotEmpty() || activities.isNotEmpty()
+                if (canBackup && hasData) {
+                    val today = FormatUtils.todayIso()
+                    if (appPreferences.getLastAutoBackupDate() != today) {
+                        runCatching {
+                            ExportUtils.saveAutoDailyBackup(
+                                context = context,
+                                scouts = scouts,
+                                sessions = sessions,
+                                attendanceRecords = records,
+                                activities = activities,
+                                payments = payments,
+                                expenses = expenses,
+                                badges = badges,
+                                evaluations = evaluations,
+                                careerEvents = careerEvents,
+                                challenges = challenges,
+                                tasks = tasks
+                            )
+                            appPreferences.setLastAutoBackupDate(today)
+                        }
+                    }
+                }
+            }
 
             LaunchedEffect(configuredRepo, isOnline) {
                 if (isOnline && configuredRepo.isNotBlank() && configuredRepo != checkedRepoOnce) {
@@ -274,6 +370,34 @@ private fun AuthenticatedAppShell(
                             if (info != null) autoUpdateInfo = info
                         }
                 }
+            }
+
+            if (showWhatsNew) {
+                AlertDialog(
+                    onDismissRequest = {
+                        showWhatsNew = false
+                        scope.launch { appPreferences.setLastSeenVersionCode(BuildConfig.VERSION_CODE) }
+                    },
+                    title = { Text("ما الجديد في الإصدار ${BuildConfig.VERSION_NAME}") },
+                    text = {
+                        Column {
+                            Text("أبرز الإضافات في النظام الإداري الكشفي المتكامل:", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                            Text("• ربط الأنشطة بالحضور (حاضر، غائب، مجاز/معتذر مع خانة سبب الإجازة) وتقييم (جيد، متوسط، سيء).", style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 6.dp))
+                            Text("• شاشة التطوير الجديدة: الشارات والمهارات، التقييم الشهري، التحديات والإنجازات، والمهام والخطط.", style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 4.dp))
+                            Text("• إصدار وصولات قبض وكشف حساب PDF لكل كشاف وتقارير PDF للأنشطة والصندوق.", style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 4.dp))
+                            Text("• تفعيل الاشتراكات الأسبوعية وخاصية الحذف/الإلغاء الموثق بسجل التدقيق.", style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 4.dp))
+                            Text("• إشعارات فورية على الهاتف ونسخ احتياطي يومي تلقائي بصيغة v2 دون فقدان أي بيانات.", style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 4.dp))
+                        }
+                    },
+                    confirmButton = {
+                        Button(onClick = {
+                            showWhatsNew = false
+                            scope.launch { appPreferences.setLastSeenVersionCode(BuildConfig.VERSION_CODE) }
+                        }) {
+                            Text("حسناً، فهمت")
+                        }
+                    }
+                )
             }
 
             autoUpdateInfo?.let { info ->
@@ -413,6 +537,7 @@ private fun AuthenticatedAppShell(
                                         onNavigateToFund = { currentTab = AppTab.FUND },
                                         onNavigateToActivities = { currentTab = AppTab.ACTIVITIES },
                                         onNavigateToReports = { currentTab = AppTab.REPORTS },
+                                        onNavigateToGrowth = { currentTab = AppTab.GROWTH },
                                         onNavigateToAdmin = { currentTab = AppTab.ADMIN }
                                     )
                                     AppTab.SCOUTS -> ScoutsScreen(
@@ -422,33 +547,84 @@ private fun AuthenticatedAppShell(
                                         attendanceRecords = records,
                                         payments = payments,
                                         activities = activities,
+                                        badges = badges,
+                                        evaluations = evaluations,
+                                        careerEvents = careerEvents,
                                         onAddScout = viewModel::addScout,
-                                        onUpdateScout = viewModel::updateScout
+                                        onUpdateScout = viewModel::updateScout,
+                                        onDeleteScout = viewModel::deleteScout,
+                                        onAddCareerEvent = viewModel::addCareerEvent,
+                                        onDeleteCareerEvent = viewModel::deleteCareerEvent,
+                                        onMessage = viewModel::emitMessage
                                     )
                                     AppTab.ATTENDANCE -> AttendanceScreen(
                                         activeGroupId = activeGroupId,
+                                        canDelete = account.parsedRole.canManageScouts,
                                         scouts = scouts,
+                                        activities = activities,
                                         sessions = sessions,
                                         records = records,
-                                        onSaveSession = { gid, title, date, time, loc, notes, entries, existingSessionId ->
-                                            viewModel.saveAttendance(gid, title, date, time, loc, notes, entries, existingSessionId)
-                                        }
+                                        onSaveSession = { gid, title, date, time, loc, notes, entries, existingSessionId, sessionType, activityId, excuseReasons, ratings ->
+                                            viewModel.saveAttendance(
+                                                groupId = gid,
+                                                title = title,
+                                                sessionDate = date,
+                                                sessionTime = time,
+                                                location = loc,
+                                                notes = notes,
+                                                records = entries,
+                                                existingSessionId = existingSessionId,
+                                                sessionType = sessionType,
+                                                activityId = activityId,
+                                                excuseReasons = excuseReasons,
+                                                ratings = ratings
+                                            )
+                                        },
+                                        onDeleteSession = viewModel::deleteAttendanceSession
                                     )
                                     AppTab.FUND -> FundScreen(
                                         user = account,
                                         activeGroupId = activeGroupId,
+                                        settings = settings,
                                         scouts = scouts,
                                         payments = payments,
                                         expenses = expenses,
                                         onRecordPayment = viewModel::recordPayment,
-                                        onRecordExpense = viewModel::recordExpense
+                                        onRecordExpense = viewModel::recordExpense,
+                                        onVoidPayment = viewModel::voidPayment,
+                                        onVoidExpense = viewModel::voidExpense,
+                                        onHardDeleteVoidedPayment = viewModel::hardDeleteVoidedPayment,
+                                        onHardDeleteVoidedExpense = viewModel::hardDeleteVoidedExpense,
+                                        onMessage = viewModel::emitMessage
                                     )
                                     AppTab.ACTIVITIES -> ActivitiesScreen(
                                         user = account,
                                         activeGroupId = activeGroupId,
                                         scouts = scouts,
                                         activities = activities,
-                                        onSaveActivity = viewModel::saveActivity
+                                        attendanceRecords = records,
+                                        onSaveActivityWithAttendance = viewModel::saveActivityWithAttendance,
+                                        onDeleteActivity = viewModel::deleteActivity,
+                                        onMessage = viewModel::emitMessage
+                                    )
+                                    AppTab.GROWTH -> GrowthScreen(
+                                        user = account,
+                                        activeGroupId = activeGroupId,
+                                        scouts = scouts,
+                                        activities = activities,
+                                        badges = badges,
+                                        evaluations = evaluations,
+                                        challenges = challenges,
+                                        tasks = tasks,
+                                        onSaveBadge = viewModel::saveBadge,
+                                        onDeleteBadge = viewModel::deleteBadge,
+                                        onSaveEvaluation = viewModel::saveEvaluation,
+                                        onDeleteEvaluation = viewModel::deleteEvaluation,
+                                        onSaveChallenge = viewModel::saveChallenge,
+                                        onToggleChallengeScout = viewModel::toggleChallengeScout,
+                                        onDeleteChallenge = viewModel::deleteChallenge,
+                                        onSaveTask = viewModel::saveTask,
+                                        onDeleteTask = viewModel::deleteTask
                                     )
                                     AppTab.REPORTS -> ReportsScreen(
                                         user = account,
@@ -472,11 +648,18 @@ private fun AuthenticatedAppShell(
                                         auditLogs = auditLogs,
                                         scouts = scouts,
                                         sessions = sessions,
+                                        attendanceRecords = records,
                                         activities = activities,
                                         payments = payments,
                                         expenses = expenses,
+                                        badges = badges,
+                                        evaluations = evaluations,
+                                        careerEvents = careerEvents,
+                                        challenges = challenges,
+                                        tasks = tasks,
                                         onToggleDarkMode = onToggleDarkMode,
                                         onApproveUser = viewModel::approveOrUpdateUser,
+                                        onDeleteUser = viewModel::deleteUserAccount,
                                         onSaveAuthorizedEmail = viewModel::saveAuthorizedEmail,
                                         onDeleteAuthorizedEmail = viewModel::deleteAuthorizedEmail,
                                         onUpdateSettings = viewModel::updateSettings,

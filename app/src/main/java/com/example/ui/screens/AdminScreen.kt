@@ -63,13 +63,17 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material3.ButtonDefaults
 import com.example.BuildConfig
 import com.example.data.model.AccountStatus
 import com.example.data.model.AppNotification
 import com.example.data.model.AppSettings
+import com.example.data.model.AttendanceRecord
 import com.example.data.model.AttendanceSession
 import com.example.data.model.AuditLog
 import com.example.data.model.AuthorizedEmail
+import com.example.data.model.CareerEvent
 import com.example.data.model.EmailAuthUtils
 import com.example.data.model.FundExpense
 import com.example.data.model.FundPayment
@@ -78,11 +82,16 @@ import com.example.data.model.ORG_NAME_AR
 import com.example.data.model.PRESEEDED_GROUPS
 import com.example.data.model.Scout
 import com.example.data.model.ScoutActivity
+import com.example.data.model.ScoutBadge
+import com.example.data.model.ScoutChallenge
+import com.example.data.model.ScoutEvaluation
+import com.example.data.model.ScoutTask
 import com.example.data.model.UserAccount
 import com.example.data.model.UserRole
 import com.example.data.util.AppUpdateChecker
 import com.example.data.util.AppUpdateInfo
 import com.example.data.util.ExportUtils
+import java.io.File
 import kotlinx.coroutines.launch
 import com.example.data.util.FormatUtils
 import com.example.ui.components.EmptyStateView
@@ -106,11 +115,18 @@ fun AdminScreen(
     auditLogs: List<AuditLog>,
     scouts: List<Scout>,
     sessions: List<AttendanceSession>,
+    attendanceRecords: List<AttendanceRecord>,
     activities: List<ScoutActivity>,
     payments: List<FundPayment>,
     expenses: List<FundExpense>,
+    badges: List<ScoutBadge>,
+    evaluations: List<ScoutEvaluation>,
+    careerEvents: List<CareerEvent>,
+    challenges: List<ScoutChallenge>,
+    tasks: List<ScoutTask>,
     onToggleDarkMode: (Boolean) -> Unit,
     onApproveUser: (targetUid: String, status: AccountStatus, role: UserRole, groupId: String) -> Unit,
+    onDeleteUser: (UserAccount) -> Unit,
     onSaveAuthorizedEmail: (email: String, displayName: String, role: UserRole, groupId: String, notes: String) -> Unit,
     onDeleteAuthorizedEmail: (emailKey: String) -> Unit,
     onUpdateSettings: (AppSettings) -> Unit,
@@ -121,10 +137,12 @@ fun AdminScreen(
     val context = LocalContext.current
     var tabIndex by remember { mutableIntStateOf(0) }
     var editingUser by remember { mutableStateOf<UserAccount?>(null) }
+    var pendingDeleteUser by remember { mutableStateOf<UserAccount?>(null) }
     var showAddAuthorizedEmail by remember { mutableStateOf(false) }
     var editingAuthorizedEmail by remember { mutableStateOf<AuthorizedEmail?>(null) }
     var pendingDeleteAuthorizedEmail by remember { mutableStateOf<AuthorizedEmail?>(null) }
     var pendingRestore by remember { mutableStateOf<Pair<String, ExportUtils.BackupPreview>?>(null) }
+    val autoBackups = remember(tabIndex) { ExportUtils.listAutoBackups(context) }
 
     val backupPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
@@ -174,6 +192,7 @@ fun AdminScreen(
                 users = users,
                 authorizedEmails = authorizedEmails,
                 onEditUser = { editingUser = it },
+                onDeleteUser = { pendingDeleteUser = it },
                 onAddAuthorizedEmail = {
                     editingAuthorizedEmail = null
                     showAddAuthorizedEmail = true
@@ -188,11 +207,25 @@ fun AdminScreen(
                 user = user,
                 isDarkMode = isDarkMode,
                 settings = settings,
+                autoBackups = autoBackups,
                 onToggleDarkMode = onToggleDarkMode,
                 onUpdateSettings = onUpdateSettings,
                 onExportBackup = {
                     try {
-                        val file = ExportUtils.exportFullBackupJson(context, scouts, sessions, activities, payments, expenses)
+                        val file = ExportUtils.exportFullBackupJson(
+                            context = context,
+                            scouts = scouts,
+                            sessions = sessions,
+                            attendanceRecords = attendanceRecords,
+                            activities = activities,
+                            payments = payments,
+                            expenses = expenses,
+                            badges = badges,
+                            evaluations = evaluations,
+                            careerEvents = careerEvents,
+                            challenges = challenges,
+                            tasks = tasks
+                        )
                         ExportUtils.shareFile(context, file, "application/json", "تصدير نسخة احتياطية JSON")
                     } catch (e: Exception) {
                         onMessage("تعذّر تصدير النسخة الاحتياطية: ${e.localizedMessage}")
@@ -200,6 +233,26 @@ fun AdminScreen(
                 },
                 onPickRestoreFile = {
                     backupPicker.launch(arrayOf("application/json", "text/*"))
+                },
+                onShareAutoBackup = { file ->
+                    try {
+                        ExportUtils.shareFile(context, file, "application/json", "مشاركة النسخة الاحتياطية التلقائية")
+                    } catch (e: Exception) {
+                        onMessage("تعذّرت مشاركة النسخة: ${e.localizedMessage}")
+                    }
+                },
+                onRestoreAutoBackup = { file ->
+                    try {
+                        val content = file.readText(Charsets.UTF_8)
+                        ExportUtils.parseBackupPreview(content)
+                            .onSuccess { preview ->
+                                if (preview.total == 0) onMessage("الملف لا يحتوي على بيانات صالحة.")
+                                else pendingRestore = content to preview
+                            }
+                            .onFailure { onMessage("تعذّر قراءة ملف النسخة التلقائية.") }
+                    } catch (e: Exception) {
+                        onMessage("تعذّر فتح النسخة: ${e.localizedMessage}")
+                    }
                 },
                 onMessage = onMessage,
                 onSignOut = onSignOut
@@ -262,19 +315,52 @@ fun AdminScreen(
         )
     }
 
+    pendingDeleteUser?.let { target ->
+        AlertDialog(
+            onDismissRequest = { pendingDeleteUser = null },
+            title = { Text("حذف حساب مستخدم") },
+            text = {
+                Text(
+                    "هل أنت متأكد من حذف حساب «${target.displayName.ifBlank { target.email }}» (${target.email})؟ سيتم توثيق العملية في سجل التدقيق.",
+                    style = MaterialTheme.typography.bodySmall
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onDeleteUser(target)
+                        pendingDeleteUser = null
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = StatusAbsent),
+                    modifier = Modifier.testTag("confirm_delete_user_button")
+                ) {
+                    Text("حذف الحساب")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDeleteUser = null }) { Text("إلغاء") }
+            }
+        )
+    }
+
     pendingRestore?.let { (jsonText, preview) ->
         AlertDialog(
             onDismissRequest = { pendingRestore = null },
-            title = { Text("تأكيد استعادة النسخة الاحتياطية") },
+            title = { Text("تأكيد استعادة النسخة الاحتياطية (إصدار ${preview.version})") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text("تاريخ التصدير: ${preview.exportedAt}", style = MaterialTheme.typography.bodySmall)
-                    Text("سيتم استيراد السجلات التالية كسجلات جديدة دون حذف البيانات الحالية:", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Text("• الكشافون: ${preview.scouts}", style = MaterialTheme.typography.bodyMedium)
-                    Text("• اجتماعات الحضور: ${preview.sessions}", style = MaterialTheme.typography.bodyMedium)
-                    Text("• الأنشطة: ${preview.activities}", style = MaterialTheme.typography.bodyMedium)
-                    Text("• دفعات الصندوق: ${preview.payments}", style = MaterialTheme.typography.bodyMedium)
-                    Text("• مصروفات الصندوق: ${preview.expenses}", style = MaterialTheme.typography.bodyMedium)
+                    Text("سيتم استيراد السجلات دون حذف أو تكرار البيانات الموجودة:", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("• الكشافون: ${preview.scouts}", style = MaterialTheme.typography.bodySmall)
+                    Text("• اجتماعات الحضور: ${preview.sessions}", style = MaterialTheme.typography.bodySmall)
+                    Text("• سجلات الحضور التفصيلية: ${preview.attendanceRecords}", style = MaterialTheme.typography.bodySmall)
+                    Text("• الأنشطة: ${preview.activities}", style = MaterialTheme.typography.bodySmall)
+                    Text("• دفعات الصندوق: ${preview.payments}", style = MaterialTheme.typography.bodySmall)
+                    Text("• مصروفات الصندوق: ${preview.expenses}", style = MaterialTheme.typography.bodySmall)
+                    if (preview.badges > 0 || preview.evaluations > 0 || preview.careerEvents > 0 || preview.challenges > 0 || preview.tasks > 0) {
+                        Text("• الشارات: ${preview.badges} | التقييمات: ${preview.evaluations}", style = MaterialTheme.typography.bodySmall)
+                        Text("• المسيرة: ${preview.careerEvents} | التحديات: ${preview.challenges} | المهام: ${preview.tasks}", style = MaterialTheme.typography.bodySmall)
+                    }
                 }
             },
             confirmButton = {
@@ -375,6 +461,7 @@ private fun UsersTab(
     users: List<UserAccount>,
     authorizedEmails: List<AuthorizedEmail>,
     onEditUser: (UserAccount) -> Unit,
+    onDeleteUser: (UserAccount) -> Unit,
     onAddAuthorizedEmail: () -> Unit,
     onEditAuthorizedEmail: (AuthorizedEmail) -> Unit,
     onDeleteAuthorizedEmail: (AuthorizedEmail) -> Unit
@@ -538,7 +625,15 @@ private fun UsersTab(
                         }
                     }
                     if (currentUser.parsedRole.canManageUsers && u.uid != currentUser.uid) {
-                        Button(onClick = { onEditUser(u) }) { Text("إدارة") }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Button(onClick = { onEditUser(u) }) { Text("إدارة") }
+                            IconButton(
+                                onClick = { onDeleteUser(u) },
+                                modifier = Modifier.testTag("delete_user_${u.uid}")
+                            ) {
+                                Icon(Icons.Rounded.Delete, contentDescription = "حذف الحساب", tint = StatusAbsent)
+                            }
+                        }
                     }
                 }
             }
@@ -551,10 +646,13 @@ private fun SettingsAndBackupTab(
     user: UserAccount,
     isDarkMode: Boolean,
     settings: AppSettings?,
+    autoBackups: List<File>,
     onToggleDarkMode: (Boolean) -> Unit,
     onUpdateSettings: (AppSettings) -> Unit,
     onExportBackup: () -> Unit,
     onPickRestoreFile: () -> Unit,
+    onShareAutoBackup: (File) -> Unit,
+    onRestoreAutoBackup: (File) -> Unit,
     onMessage: (String) -> Unit,
     onSignOut: () -> Unit
 ) {
@@ -754,6 +852,35 @@ private fun SettingsAndBackupTab(
                             Icon(Icons.Rounded.Restore, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
                             Text("استعادة من نسخة احتياطية (JSON)")
+                        }
+                    }
+                    if (autoBackups.isNotEmpty()) {
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            "النسخ الاحتياطية التلقائية اليومية على الجهاز (آخر 7 أيام):",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                        autoBackups.forEach { file ->
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = file.name.removePrefix("auto_backup_").removeSuffix(".json"),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                IconButton(onClick = { onShareAutoBackup(file) }) {
+                                    Icon(Icons.Rounded.Share, contentDescription = "مشاركة النسخة", tint = MaterialTheme.colorScheme.primary)
+                                }
+                                if (isSupervisor) {
+                                    IconButton(onClick = { onRestoreAutoBackup(file) }) {
+                                        Icon(Icons.Rounded.Restore, contentDescription = "استعادة النسخة", tint = ScoutGold)
+                                    }
+                                }
+                            }
                         }
                     }
                 }

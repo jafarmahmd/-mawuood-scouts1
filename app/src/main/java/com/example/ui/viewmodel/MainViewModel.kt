@@ -10,14 +10,21 @@ import com.example.data.model.AttendanceRecord
 import com.example.data.model.AttendanceSession
 import com.example.data.model.AuditLog
 import com.example.data.model.AuthorizedEmail
+import com.example.data.model.CareerEvent
 import com.example.data.model.FundExpense
 import com.example.data.model.FundPayment
 import com.example.data.model.MonthlyReport
 import com.example.data.model.Scout
 import com.example.data.model.ScoutActivity
+import com.example.data.model.ScoutBadge
+import com.example.data.model.ScoutChallenge
+import com.example.data.model.ScoutEvaluation
 import com.example.data.model.ScoutGroup
+import com.example.data.model.ScoutTask
 import com.example.data.model.UserAccount
 import com.example.data.model.UserRole
+import com.example.data.repository.ActivityAttendanceEntry
+import com.example.data.repository.ScoutsExtendedRepository
 import com.example.data.repository.ScoutsRepository
 import com.example.data.util.ConnectivityMonitor
 import com.example.data.util.UiState
@@ -44,7 +51,8 @@ import kotlinx.coroutines.launch
 class MainViewModel(
     private val repository: ScoutsRepository,
     private val connectivityMonitor: ConnectivityMonitor,
-    private val currentUserId: String
+    private val currentUserId: String,
+    private val extendedRepository: ScoutsExtendedRepository = ScoutsExtendedRepository(repository.db, repository)
 ) : ViewModel() {
 
     private val _selectedGroupId = MutableStateFlow<String?>(null)
@@ -177,6 +185,41 @@ class MainViewModel(
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), null)
 
+    val badges: StateFlow<List<ScoutBadge>> = combine(approvedUser, _selectedGroupId) { u, g -> u to g }
+        .flatMapLatest { (user, gid) ->
+            if (user == null) flowOf(emptyList()) else extendedRepository.observeBadges(user, gid)
+        }
+        .safeCatchList("scoutBadges")
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), emptyList())
+
+    val evaluations: StateFlow<List<ScoutEvaluation>> = combine(approvedUser, _selectedGroupId) { u, g -> u to g }
+        .flatMapLatest { (user, gid) ->
+            if (user == null) flowOf(emptyList()) else extendedRepository.observeEvaluations(user, gid)
+        }
+        .safeCatchList("scoutEvaluations")
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), emptyList())
+
+    val careerEvents: StateFlow<List<CareerEvent>> = combine(approvedUser, _selectedGroupId) { u, g -> u to g }
+        .flatMapLatest { (user, gid) ->
+            if (user == null) flowOf(emptyList()) else extendedRepository.observeCareerEvents(user, gid)
+        }
+        .safeCatchList("careerEvents")
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), emptyList())
+
+    val challenges: StateFlow<List<ScoutChallenge>> = combine(approvedUser, _selectedGroupId) { u, g -> u to g }
+        .flatMapLatest { (user, gid) ->
+            if (user == null) flowOf(emptyList()) else extendedRepository.observeChallenges(user, gid)
+        }
+        .safeCatchList("scoutChallenges")
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), emptyList())
+
+    val tasks: StateFlow<List<ScoutTask>> = combine(approvedUser, _selectedGroupId) { u, g -> u to g }
+        .flatMapLatest { (user, gid) ->
+            if (user == null) flowOf(emptyList()) else extendedRepository.observeTasks(user, gid)
+        }
+        .safeCatchList("scoutTasks")
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), emptyList())
+
     init {
         viewModelScope.launch {
             try {
@@ -239,12 +282,21 @@ class MainViewModel(
             repository.deleteAuthorizedEmail(emailKey, actor)
         }
 
+    fun deleteUserAccount(target: UserAccount) =
+        launchAction("تم حذف الحساب وتوثيقه في سجل التدقيق") { actor ->
+            repository.deleteUserAccount(target, actor)
+        }
+
     fun addScout(scout: Scout) = launchAction("تمت إضافة الكشاف ومزامنته فوراً") { actor ->
         repository.addScout(scout, actor)
     }
 
     fun updateScout(existing: Scout, updated: Scout) = launchAction("تم حفظ تعديلات الكشاف بنجاح") { actor ->
         repository.updateScoutWithConflictCheck(existing, updated, actor)
+    }
+
+    fun deleteScout(scout: Scout) = launchAction("تم حذف الكشاف وتوثيقه في سجل التدقيق") { actor ->
+        repository.deleteScout(scout, actor)
     }
 
     fun saveAttendance(
@@ -255,16 +307,39 @@ class MainViewModel(
         location: String,
         notes: String,
         records: List<Triple<Scout, String, String>>,
-        existingSessionId: String? = null
+        existingSessionId: String? = null,
+        sessionType: String = "meeting",
+        activityId: String = "",
+        excuseReasons: Map<String, String> = emptyMap(),
+        ratings: Map<String, String> = emptyMap()
     ) = launchAction("تم حفظ سجل الحضور ومزامنته فوراً") { actor ->
         repository.saveAttendanceSessionWithRecords(
-            groupId, title, sessionDate, sessionTime, location, notes, records, actor, existingSessionId
+            groupId, title, sessionDate, sessionTime, location, notes, records, actor,
+            existingSessionId, sessionType, activityId, excuseReasons, ratings
         )
     }
+
+    fun deleteAttendanceSession(session: AttendanceSession) =
+        launchAction("تم حذف جلسة الحضور وسجلاتها") { actor ->
+            repository.deleteAttendanceSession(session, actor)
+        }
 
     fun saveActivity(activity: ScoutActivity, isNew: Boolean) =
         launchAction(if (isNew) "تمت إضافة النشاط بنجاح" else "تم تحديث النشاط بنجاح") { actor ->
             repository.saveActivity(activity, actor, isNew)
+        }
+
+    fun saveActivityWithAttendance(
+        activity: ScoutActivity,
+        entries: List<ActivityAttendanceEntry>,
+        isNew: Boolean
+    ) = launchAction(if (isNew) "تم حفظ النشاط وسجل الحضور والتقييم" else "تم تحديث النشاط والحضور والتقييم") { actor ->
+        extendedRepository.saveActivityWithAttendance(activity, entries, actor, isNew)
+    }
+
+    fun deleteActivity(activity: ScoutActivity) =
+        launchAction("تم حذف النشاط وسجل الحضور المرتبط به") { actor ->
+            repository.deleteActivity(activity, actor)
         }
 
     fun recordPayment(payment: FundPayment) =
@@ -276,6 +351,73 @@ class MainViewModel(
         launchAction("تم تسجيل المصروف في صندوق الفرقة وتوثيقه") { actor ->
             repository.recordFundExpense(expense, actor)
         }
+
+    fun voidPayment(payment: FundPayment, reason: String) =
+        launchAction("تم إلغاء وصل الدفع وتوثيق السبب في سجل التدقيق") { actor ->
+            repository.voidFundPayment(payment, reason, actor)
+        }
+
+    fun voidExpense(expense: FundExpense, reason: String) =
+        launchAction("تم إلغاء المصروف وتوثيق السبب في سجل التدقيق") { actor ->
+            repository.voidFundExpense(expense, reason, actor)
+        }
+
+    fun hardDeleteVoidedPayment(payment: FundPayment) =
+        launchAction("تم الحذف النهائي للوصل الملغى") { actor ->
+            repository.hardDeleteVoidedPayment(payment, actor)
+        }
+
+    fun hardDeleteVoidedExpense(expense: FundExpense) =
+        launchAction("تم الحذف النهائي للمصروف الملغى") { actor ->
+            repository.hardDeleteVoidedExpense(expense, actor)
+        }
+
+    fun saveBadge(badge: ScoutBadge) = launchAction("تم منح الشارة وتوثيقها في المسيرة الكشفية") { actor ->
+        extendedRepository.saveBadge(badge, actor)
+    }
+
+    fun deleteBadge(badge: ScoutBadge) = launchAction("تم حذف الشارة") { actor ->
+        extendedRepository.deleteBadge(badge, actor)
+    }
+
+    fun saveEvaluation(evaluation: ScoutEvaluation) = launchAction("تم حفظ التقييم الشهري بنجاح") { actor ->
+        extendedRepository.saveEvaluation(evaluation, actor)
+    }
+
+    fun deleteEvaluation(evaluation: ScoutEvaluation) = launchAction("تم حذف التقييم الشهري") { actor ->
+        extendedRepository.deleteEvaluation(evaluation, actor)
+    }
+
+    fun addCareerEvent(event: CareerEvent) = launchAction("تمت إضافة محطة جديدة للمسيرة الكشفية") { actor ->
+        extendedRepository.addCareerEvent(event, actor)
+    }
+
+    fun deleteCareerEvent(event: CareerEvent) = launchAction("تم حذف الحدث من المسيرة الكشفية") { actor ->
+        extendedRepository.deleteCareerEvent(event, actor)
+    }
+
+    fun saveChallenge(challenge: ScoutChallenge, isNew: Boolean) =
+        launchAction(if (isNew) "تم إنشاء التحدي بنجاح" else "تم تحديث التحدي بنجاح") { actor ->
+            extendedRepository.saveChallenge(challenge, actor, isNew)
+        }
+
+    fun toggleChallengeScout(challenge: ScoutChallenge, scout: Scout) =
+        launchAction("تم تحديث إنجاز التحدي") { actor ->
+            extendedRepository.toggleChallengeScout(challenge, scout, actor)
+        }
+
+    fun deleteChallenge(challenge: ScoutChallenge) = launchAction("تم حذف التحدي") { actor ->
+        extendedRepository.deleteChallenge(challenge, actor)
+    }
+
+    fun saveTask(task: ScoutTask, isNew: Boolean) =
+        launchAction(if (isNew) "تمت إضافة المهمة/الخطة بنجاح" else "تم تحديث المهمة/الخطة") { actor ->
+            extendedRepository.saveTask(task, actor, isNew)
+        }
+
+    fun deleteTask(task: ScoutTask) = launchAction("تم حذف المهمة") { actor ->
+        extendedRepository.deleteTask(task, actor)
+    }
 
     fun saveReport(report: MonthlyReport) =
         launchAction("تم حفظ التقرير وإرسال إشعار لأصحاب الصلاحية") { actor ->

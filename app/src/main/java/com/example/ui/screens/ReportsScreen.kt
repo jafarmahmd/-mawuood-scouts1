@@ -82,8 +82,8 @@ fun ReportsScreen(
     val gScouts = scouts.filter { it.groupId == activeGroupId }
     val gSessions = sessions.filter { it.groupId == activeGroupId }
     val gActivities = activities.filter { it.groupId == activeGroupId }
-    val gPayments = payments.filter { it.groupId == activeGroupId }
-    val gExpenses = expenses.filter { it.groupId == activeGroupId }
+    val gPayments = payments.filter { it.groupId == activeGroupId && !it.voided }
+    val gExpenses = expenses.filter { it.groupId == activeGroupId && !it.voided }
 
     val activeScouts = gScouts.count { !it.archived }
     val archivedScouts = gScouts.count { it.archived }

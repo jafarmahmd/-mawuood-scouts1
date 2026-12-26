@@ -32,6 +32,7 @@ import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.People
 import androidx.compose.material.icons.rounded.Star
+import androidx.compose.material.icons.rounded.WorkspacePremium
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -100,6 +101,7 @@ fun DashboardScreen(
     onNavigateToFund: () -> Unit,
     onNavigateToActivities: () -> Unit,
     onNavigateToReports: () -> Unit,
+    onNavigateToGrowth: () -> Unit,
     onNavigateToAdmin: () -> Unit
 ) {
     var editingGroup by remember { mutableStateOf<GroupRowModel?>(null) }
@@ -109,10 +111,14 @@ fun DashboardScreen(
     val totalMarked = sessions.sumOf { it.presentCount + it.absentCount + it.excusedCount }
     val attendanceRate = if (totalMarked > 0) (totalPresent * 100.0 / totalMarked) else 0.0
 
+    val actPresent = activities.filter { !it.archived }.sumOf { it.presentCount }
+    val actMarked = activities.filter { !it.archived }.sumOf { it.totalAttendanceMarked }
+    val actAttendanceRate = if (actMarked > 0) (actPresent * 100.0 / actMarked) else 0.0
+
     val totalIncome = payments
-        .filter { it.parsedStatus == PaymentStatus.PAID || it.parsedStatus == PaymentStatus.PARTIAL }
+        .filter { !it.voided && (it.parsedStatus == PaymentStatus.PAID || it.parsedStatus == PaymentStatus.PARTIAL) }
         .sumOf { it.amountIqd }
-    val totalExpense = expenses.sumOf { it.amountIqd }
+    val totalExpense = expenses.filter { !it.voided }.sumOf { it.amountIqd }
     val balance = totalIncome - totalExpense
 
     val mergedGroups = remember(groups) {
@@ -286,7 +292,7 @@ fun DashboardScreen(
                     value = activities.count { !it.archived }.toString(),
                     icon = Icons.Rounded.EventAvailable,
                     accent = StatusPending,
-                    subtitle = "مسجل وموثق",
+                    subtitle = if (actMarked > 0) "حضور الأنشطة ${"%.0f".format(actAttendanceRate)}%" else "مسجل وموثق",
                     modifier = Modifier.weight(1f)
                 )
                 if (user.parsedRole.canManageFund) {
@@ -332,6 +338,7 @@ fun DashboardScreen(
                     QuickActionTile("الصندوق", Icons.Rounded.AccountBalanceWallet, ScoutGold, onNavigateToFund, Modifier.weight(1f))
                     QuickActionTile("التقارير", Icons.Rounded.Assessment, ScoutGreenVibrant, onNavigateToReports, Modifier.weight(1f))
                 }
+                QuickActionTile("التطوير", Icons.Rounded.WorkspacePremium, ScoutGold, onNavigateToGrowth, Modifier.weight(1f))
                 QuickActionTile("الإدارة", Icons.Rounded.History, MaterialTheme.colorScheme.primary, onNavigateToAdmin, Modifier.weight(1f))
             }
         }

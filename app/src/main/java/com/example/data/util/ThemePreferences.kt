@@ -9,17 +9,17 @@ import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 
-private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "mawuood_prefs")
+internal val Context.appDataStore: DataStore<Preferences> by preferencesDataStore(name = "mawuood_prefs")
 
 class ThemePreferences(private val context: Context) {
     private val darkModeKey = booleanPreferencesKey("dark_mode_enabled")
 
-    val isDarkMode: Flow<Boolean> = context.dataStore.data.map { prefs ->
+    val isDarkMode: Flow<Boolean> = context.appDataStore.data.map { prefs ->
         prefs[darkModeKey] ?: false
     }
 
     suspend fun setDarkMode(enabled: Boolean) {
-        context.dataStore.edit { prefs ->
+        context.appDataStore.edit { prefs ->
             prefs[darkModeKey] = enabled
         }
     }
