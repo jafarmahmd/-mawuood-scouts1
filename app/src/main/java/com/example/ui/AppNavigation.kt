@@ -5,16 +5,26 @@ import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.outlined.AccountBalanceWallet
 import androidx.compose.material.icons.outlined.Assessment
 import androidx.compose.material.icons.outlined.CheckCircle
@@ -29,23 +39,29 @@ import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Dashboard
 import androidx.compose.material.icons.rounded.EventAvailable
 import androidx.compose.material.icons.rounded.People
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.WorkspacePremium
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.NavigationRailItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.ui.platform.testTag
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
@@ -89,6 +105,7 @@ import com.example.data.util.LocalNotificationHelper
 import com.example.data.util.UiState
 import com.example.ui.components.EmptyStateView
 import com.example.ui.components.MawuoodLogo
+import com.example.ui.components.QuickScoutSearchDialog
 import com.example.ui.components.SyncStatusBanner
 import com.example.ui.screens.ActivitiesScreen
 import com.example.ui.screens.AdminScreen
@@ -284,6 +301,9 @@ private fun AuthenticatedAppShell(
             }
 
             var currentTab by remember { mutableStateOf(AppTab.HOME) }
+            var showQuickSearch by remember { mutableStateOf(false) }
+            var focusedScoutId by remember { mutableStateOf<String?>(null) }
+            var addScoutTrigger by remember { mutableStateOf(0) }
             var autoUpdateInfo by remember { mutableStateOf<AppUpdateInfo?>(null) }
             var showWhatsNew by remember { mutableStateOf(false) }
             var checkedRepoOnce by remember { mutableStateOf("") }
@@ -437,22 +457,58 @@ private fun AuthenticatedAppShell(
                 else listOf(AppTab.HOME, AppTab.SCOUTS, AppTab.ATTENDANCE, AppTab.FUND, AppTab.ADMIN)
             }
             val activeGroupId = viewModel.activeGroupIdFor(account)
+            val activeGroup = remember(groups, activeGroupId) {
+                groups.firstOrNull { it.groupId == activeGroupId || it.id == activeGroupId }
+            }
 
             if (currentTab != AppTab.HOME) {
                 BackHandler { currentTab = AppTab.HOME }
+            }
+
+            if (showQuickSearch) {
+                QuickScoutSearchDialog(
+                    scouts = scouts,
+                    onSelectScout = { selected ->
+                        showQuickSearch = false
+                        focusedScoutId = selected.id
+                        currentTab = AppTab.SCOUTS
+                    },
+                    onDismiss = { showQuickSearch = false }
+                )
             }
 
             BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
                 val useRail = maxWidth >= 600.dp
 
                 Row(modifier = Modifier.fillMaxSize()) {
+                    // Under Arabic RTL, the first child of Row renders cleanly on the RIGHT side
                     if (useRail) {
-                        NavigationRail(containerColor = MaterialTheme.colorScheme.surface) {
+                        NavigationRail(
+                            containerColor = MaterialTheme.colorScheme.surface,
+                            header = {
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    modifier = Modifier.padding(top = 8.dp, bottom = 6.dp)
+                                ) {
+                                    MawuoodLogo(size = 42.dp, elevated = false)
+                                    Spacer(Modifier.height(8.dp))
+                                    HorizontalDivider(
+                                        modifier = Modifier.width(48.dp),
+                                        color = MaterialTheme.colorScheme.outlineVariant
+                                    )
+                                }
+                            }
+                        ) {
                             visibleTabs.forEach { tab ->
                                 val selected = currentTab == tab
                                 NavigationRailItem(
                                     selected = selected,
                                     onClick = { currentTab = tab },
+                                    colors = NavigationRailItemDefaults.colors(
+                                        selectedIconColor = MaterialTheme.colorScheme.primary,
+                                        selectedTextColor = MaterialTheme.colorScheme.primary,
+                                        indicatorColor = MaterialTheme.colorScheme.primaryContainer
+                                    ),
                                     icon = {
                                         Icon(
                                             imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
@@ -471,11 +527,26 @@ private fun AuthenticatedAppShell(
                         topBar = {
                             TopAppBar(
                                 colors = TopAppBarDefaults.topAppBarColors(
-                                    containerColor = MaterialTheme.colorScheme.surface
+                                    containerColor = MaterialTheme.colorScheme.surface,
+                                    scrolledContainerColor = MaterialTheme.colorScheme.surfaceContainerLow
                                 ),
+                                navigationIcon = {
+                                    if (currentTab != AppTab.HOME) {
+                                        IconButton(
+                                            onClick = { currentTab = AppTab.HOME },
+                                            modifier = Modifier.testTag("topbar_back_button")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                                                contentDescription = "رجوع إلى الرئيسية",
+                                                tint = MaterialTheme.colorScheme.onSurface
+                                            )
+                                        }
+                                    }
+                                },
                                 title = {
                                     Row(verticalAlignment = Alignment.CenterVertically) {
-                                        MawuoodLogo(size = 34.dp, elevated = false)
+                                        MawuoodLogo(size = 32.dp, elevated = false)
                                         Text(
                                             text = if (currentTab == AppTab.HOME) liveOrgName else currentTab.title,
                                             style = MaterialTheme.typography.titleMedium,
@@ -485,17 +556,37 @@ private fun AuthenticatedAppShell(
                                             modifier = Modifier.padding(start = 10.dp)
                                         )
                                     }
+                                },
+                                actions = {
+                                    IconButton(
+                                        onClick = { showQuickSearch = true },
+                                        modifier = Modifier.testTag("topbar_quick_search_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Search,
+                                            contentDescription = "بحث سريع عن فرد",
+                                            tint = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
                                 }
                             )
                         },
                         bottomBar = {
                             if (!useRail) {
-                                NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
+                                NavigationBar(
+                                    containerColor = MaterialTheme.colorScheme.surface,
+                                    tonalElevation = 2.dp
+                                ) {
                                     bottomNavTabs.forEach { tab ->
                                         val selected = currentTab == tab
                                         NavigationBarItem(
                                             selected = selected,
                                             onClick = { currentTab = tab },
+                                            colors = NavigationBarItemDefaults.colors(
+                                                selectedIconColor = MaterialTheme.colorScheme.primary,
+                                                selectedTextColor = MaterialTheme.colorScheme.primary,
+                                                indicatorColor = MaterialTheme.colorScheme.primaryContainer
+                                            ),
                                             icon = {
                                                 Icon(
                                                     imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
@@ -503,7 +594,14 @@ private fun AuthenticatedAppShell(
                                                     modifier = Modifier.size(22.dp)
                                                 )
                                             },
-                                            label = { Text(tab.title, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                                            label = {
+                                                Text(
+                                                    tab.title,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                                                )
+                                            }
                                         )
                                     }
                                 }
@@ -517,8 +615,17 @@ private fun AuthenticatedAppShell(
                                 .padding(innerPadding)
                         ) {
                             SyncStatusBanner(isOnline = isOnline)
-                            Box(modifier = Modifier.weight(1f)) {
-                                when (currentTab) {
+                            AnimatedContent(
+                                targetState = currentTab,
+                                transitionSpec = {
+                                    (fadeIn(animationSpec = tween(180)) +
+                                        slideInVertically(animationSpec = tween(180)) { it / 28 })
+                                        .togetherWith(fadeOut(animationSpec = tween(120)))
+                                },
+                                label = "tab_transition",
+                                modifier = Modifier.weight(1f)
+                            ) { tab ->
+                                when (tab) {
                                     AppTab.HOME -> DashboardScreen(
                                         user = account,
                                         selectedGroupId = selectedGroupId,
@@ -538,7 +645,12 @@ private fun AuthenticatedAppShell(
                                         onNavigateToActivities = { currentTab = AppTab.ACTIVITIES },
                                         onNavigateToReports = { currentTab = AppTab.REPORTS },
                                         onNavigateToGrowth = { currentTab = AppTab.GROWTH },
-                                        onNavigateToAdmin = { currentTab = AppTab.ADMIN }
+                                        onNavigateToAdmin = { currentTab = AppTab.ADMIN },
+                                        onOpenQuickSearch = { showQuickSearch = true },
+                                        onQuickAddScout = {
+                                            addScoutTrigger += 1
+                                            currentTab = AppTab.SCOUTS
+                                        }
                                     )
                                     AppTab.SCOUTS -> ScoutsScreen(
                                         user = account,
@@ -555,7 +667,11 @@ private fun AuthenticatedAppShell(
                                         onDeleteScout = viewModel::deleteScout,
                                         onAddCareerEvent = viewModel::addCareerEvent,
                                         onDeleteCareerEvent = viewModel::deleteCareerEvent,
-                                        onMessage = viewModel::emitMessage
+                                        onMessage = viewModel::emitMessage,
+                                        focusedScoutId = focusedScoutId,
+                                        onClearFocusedScout = { focusedScoutId = null },
+                                        openAddDialogTrigger = addScoutTrigger,
+                                        onConsumeAddDialogTrigger = { addScoutTrigger = 0 }
                                     )
                                     AppTab.ATTENDANCE -> AttendanceScreen(
                                         activeGroupId = activeGroupId,
@@ -585,6 +701,7 @@ private fun AuthenticatedAppShell(
                                     AppTab.FUND -> FundScreen(
                                         user = account,
                                         activeGroupId = activeGroupId,
+                                        activeGroup = activeGroup,
                                         settings = settings,
                                         scouts = scouts,
                                         payments = payments,
@@ -600,6 +717,7 @@ private fun AuthenticatedAppShell(
                                     AppTab.ACTIVITIES -> ActivitiesScreen(
                                         user = account,
                                         activeGroupId = activeGroupId,
+                                        activeGroup = activeGroup,
                                         scouts = scouts,
                                         activities = activities,
                                         attendanceRecords = records,
@@ -629,6 +747,7 @@ private fun AuthenticatedAppShell(
                                     AppTab.REPORTS -> ReportsScreen(
                                         user = account,
                                         activeGroupId = activeGroupId,
+                                        activeGroup = activeGroup,
                                         scouts = scouts,
                                         sessions = sessions,
                                         attendanceRecords = records,
@@ -642,6 +761,7 @@ private fun AuthenticatedAppShell(
                                     AppTab.ADMIN -> AdminScreen(
                                         user = account,
                                         activeGroupId = activeGroupId,
+                                        groups = groups,
                                         isDarkMode = isDarkMode,
                                         settings = settings,
                                         users = users,
@@ -660,11 +780,15 @@ private fun AuthenticatedAppShell(
                                         challenges = challenges,
                                         tasks = tasks,
                                         onToggleDarkMode = onToggleDarkMode,
+                                        onUpdateDisplayName = viewModel::updateOwnDisplayName,
                                         onApproveUser = viewModel::approveOrUpdateUser,
                                         onDeleteUser = viewModel::deleteUserAccount,
                                         onSaveAuthorizedEmail = viewModel::saveAuthorizedEmail,
                                         onDeleteAuthorizedEmail = viewModel::deleteAuthorizedEmail,
                                         onUpdateSettings = viewModel::updateSettings,
+                                        onSaveDriveConfig = { folders, ownerEmail ->
+                                            viewModel.saveDriveFolderConfig(folders, ownerEmail)
+                                        },
                                         onRestoreBackup = viewModel::restoreBackupJson,
                                         onResetGroupActivities = viewModel::resetGroupActivities,
                                         onResetGroupFund = viewModel::resetGroupFund,

@@ -101,6 +101,10 @@ import com.example.ui.theme.StatusAbsent
 import com.example.ui.theme.StatusExcused
 import com.example.ui.theme.StatusPending
 import com.example.ui.theme.StatusPresent
+import androidx.compose.material.icons.rounded.CloudUpload
+import com.example.data.repository.GoogleDriveRepository
+import com.example.ui.components.rememberDriveAuthController
+import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -636,11 +640,15 @@ internal fun ActivityEditorDialog(
     existingRecords: List<AttendanceRecord>,
     groupId: String,
     groupScouts: List<Scout>,
+    driveMediaFolderId: String = "",
+    onMessage: (String) -> Unit = {},
     onDismiss: () -> Unit,
     onSave: (ScoutActivity, List<ActivityAttendanceEntry>) -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val driveAuth = rememberDriveAuthController(onMessage)
+    var uploadingPhotosToDrive by remember { mutableStateOf(false) }
     var activityType by remember { mutableStateOf(initial?.activityType ?: SCOUT_ACTIVITY_TYPES.first()) }
     var phase by remember { mutableStateOf(initial?.parsedPhase ?: ActivityPhase.ACTIVE) }
     var plannedMonth by remember {
@@ -798,6 +806,65 @@ internal fun ActivityEditorDialog(
                     if (photos.isNotEmpty()) {
                         IconButton(onClick = { photos.clear() }) {
                             Icon(Icons.Rounded.Close, contentDescription = "مسح الصور المرفقة", tint = StatusAbsent)
+                        }
+                    }
+                }
+                val localPhotosCount = photos.count { it.startsWith("file://", ignoreCase = true) || it.startsWith("/") }
+                if (driveMediaFolderId.isNotBlank() && localPhotosCount > 0) {
+                    OutlinedButton(
+                        enabled = !uploadingPhotosToDrive && !savingPhotos,
+                        onClick = {
+                            driveAuth.requestToken { token ->
+                                uploadingPhotosToDrive = true
+                                scope.launch {
+                                    var uploadedCount = 0
+                                    val updatedList = photos.toMutableList()
+                                    for (idx in updatedList.indices) {
+                                        val raw = updatedList[idx]
+                                        val filePath = when {
+                                            raw.startsWith("file://", ignoreCase = true) -> Uri.parse(raw).path
+                                            raw.startsWith("/") -> raw
+                                            else -> null
+                                        } ?: continue
+                                        val f = File(filePath)
+                                        if (!f.exists()) continue
+                                        val res = GoogleDriveRepository.uploadFile(
+                                            accessToken = token,
+                                            file = f,
+                                            mimeType = "image/jpeg",
+                                            targetFolderId = driveMediaFolderId,
+                                            displayName = "act_${groupId}_${System.currentTimeMillis()}_${idx + 1}.jpg"
+                                        )
+                                        res.onSuccess { uploaded ->
+                                            updatedList[idx] = uploaded.directViewUrl
+                                            uploadedCount++
+                                        }
+                                    }
+                                    photos.clear()
+                                    photos.addAll(updatedList)
+                                    uploadingPhotosToDrive = false
+                                    if (uploadedCount > 0) {
+                                        onMessage("تم رفع $uploadedCount صورة إلى Google Drive ومشاركتها مع قادة الفرقة.")
+                                    } else {
+                                        onMessage("تعذّر رفع الصور إلى Google Drive.")
+                                    }
+                                }
+                            }
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("upload_activity_photos_drive_button")
+                    ) {
+                        if (uploadingPhotosToDrive) {
+                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                            Spacer(Modifier.width(6.dp))
+                            Text("جاري رفع الصور إلى Drive...")
+                        } else {
+                            Icon(Icons.Rounded.CloudUpload, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("رفع الصور ($localPhotosCount) إلى Google Drive")
                         }
                     }
                 }

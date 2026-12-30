@@ -1,9 +1,18 @@
 package com.example.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -19,9 +28,12 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AdminPanelSettings
 import androidx.compose.material.icons.rounded.Backup
+import androidx.compose.material.icons.rounded.ChevronLeft
+import androidx.compose.material.icons.rounded.CloudUpload
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Edit
@@ -29,13 +41,16 @@ import androidx.compose.material.icons.rounded.Email
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Logout
 import androidx.compose.material.icons.rounded.Notifications
+import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Restore
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -49,9 +64,8 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.ScrollableTabRow
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
-import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -62,17 +76,18 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.window.DialogProperties
-import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.material.icons.rounded.Share
-import androidx.compose.material3.ButtonDefaults
+import androidx.compose.ui.window.DialogProperties
 import com.example.BuildConfig
 import com.example.data.model.AccountStatus
 import com.example.data.model.AppNotification
@@ -93,26 +108,37 @@ import com.example.data.model.ScoutActivity
 import com.example.data.model.ScoutBadge
 import com.example.data.model.ScoutChallenge
 import com.example.data.model.ScoutEvaluation
+import com.example.data.model.ScoutGroup
 import com.example.data.model.ScoutTask
 import com.example.data.model.UserAccount
 import com.example.data.model.UserRole
+import com.example.data.repository.DriveAssociationFolders
+import com.example.data.repository.ScoutsRepository
 import com.example.data.util.AppUpdateChecker
 import com.example.data.util.AppUpdateInfo
 import com.example.data.util.ExportUtils
-import java.io.File
-import kotlinx.coroutines.launch
 import com.example.data.util.FormatUtils
 import com.example.ui.components.EmptyStateView
+import com.example.ui.components.GoogleDriveSettingsCard
 import com.example.ui.components.RoleBadge
 import com.example.ui.components.StatusPill
+import com.example.ui.components.UnifiedDialogHeader
 import com.example.ui.theme.ScoutGold
 import com.example.ui.theme.ScoutGreenPrimary
 import com.example.ui.theme.StatusAbsent
 import com.example.ui.theme.StatusExcused
 import com.example.ui.theme.StatusPending
 import com.example.ui.theme.StatusPresent
+import java.io.File
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
-import com.example.data.repository.ScoutsRepository
+private enum class AdminSubPage(val title: String) {
+    HUB("الإدارة والإعدادات"),
+    USERS("المستخدمون والصلاحيات"),
+    NOTIFICATIONS("الإشعارات والتنبيهات"),
+    AUDIT("سجل التدقيق وآخر التحديثات")
+}
 
 private enum class GroupResetKind(val title: String, val confirmLabel: String) {
     ACTIVITIES("حذف جميع نشاطات الفرقة", "متابعة لحذف النشاطات"),
@@ -125,6 +151,7 @@ private data class PendingGroupReset(val groupId: String, val groupName: String,
 fun AdminScreen(
     user: UserAccount,
     activeGroupId: String,
+    groups: List<ScoutGroup> = emptyList(),
     isDarkMode: Boolean,
     settings: AppSettings?,
     users: List<UserAccount>,
@@ -143,11 +170,13 @@ fun AdminScreen(
     challenges: List<ScoutChallenge>,
     tasks: List<ScoutTask>,
     onToggleDarkMode: (Boolean) -> Unit,
+    onUpdateDisplayName: (String) -> Unit = {},
     onApproveUser: (targetUid: String, status: AccountStatus, role: UserRole, groupId: String) -> Unit,
     onDeleteUser: (UserAccount) -> Unit,
     onSaveAuthorizedEmail: (email: String, displayName: String, role: UserRole, groupId: String, notes: String) -> Unit,
     onDeleteAuthorizedEmail: (emailKey: String) -> Unit,
     onUpdateSettings: (AppSettings) -> Unit,
+    onSaveDriveConfig: (DriveAssociationFolders, String) -> Unit = { _, _ -> },
     onRestoreBackup: (String) -> Unit,
     onResetGroupActivities: (String) -> Unit,
     onResetGroupFund: (String) -> Unit,
@@ -155,7 +184,8 @@ fun AdminScreen(
     onMessage: (String) -> Unit
 ) {
     val context = LocalContext.current
-    var tabIndex by remember { mutableIntStateOf(0) }
+    var subPage by remember { mutableStateOf(AdminSubPage.HUB) }
+    var showEditDisplayName by remember { mutableStateOf(false) }
     var editingUser by remember { mutableStateOf<UserAccount?>(null) }
     var pendingDeleteUser by remember { mutableStateOf<UserAccount?>(null) }
     var showAddAuthorizedEmail by remember { mutableStateOf(false) }
@@ -164,7 +194,11 @@ fun AdminScreen(
     var pendingRestore by remember { mutableStateOf<Pair<String, ExportUtils.BackupPreview>?>(null) }
     var pendingResetConfirm by remember { mutableStateOf<PendingGroupReset?>(null) }
     var pendingResetCountdown by remember { mutableStateOf<PendingGroupReset?>(null) }
-    val autoBackups = remember(tabIndex) { ExportUtils.listAutoBackups(context) }
+    val autoBackups = remember(subPage) { ExportUtils.listAutoBackups(context) }
+
+    if (subPage != AdminSubPage.HUB) {
+        BackHandler { subPage = AdminSubPage.HUB }
+    }
 
     val backupPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
@@ -192,42 +226,72 @@ fun AdminScreen(
         }
     }
 
-    val tabs = listOf(
-        "الإشعارات",
-        "آخر التحديثات",
-        "الحسابات",
-        "الإعدادات والنسخ"
-    )
-
     Column(modifier = Modifier.fillMaxSize()) {
-        ScrollableTabRow(selectedTabIndex = tabIndex, edgePadding = 12.dp) {
-            tabs.forEachIndexed { idx, label ->
-                Tab(selected = tabIndex == idx, onClick = { tabIndex = idx }, text = { Text(label) })
+        if (subPage != AdminSubPage.HUB) {
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                shape = RoundedCornerShape(16.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                ) {
+                    IconButton(
+                        onClick = { subPage = AdminSubPage.HUB },
+                        modifier = Modifier.testTag("admin_subpage_back_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                            contentDescription = "العودة لقائمة الإدارة",
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        text = subPage.title,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                }
             }
         }
 
-        when (tabIndex) {
-            0 -> NotificationsTab(notifications)
-            1 -> AuditLogsTab(user, auditLogs)
-            2 -> UsersTab(
-                currentUser = user,
-                users = users,
-                authorizedEmails = authorizedEmails,
-                onEditUser = { editingUser = it },
-                onDeleteUser = { pendingDeleteUser = it },
-                onAddAuthorizedEmail = {
-                    editingAuthorizedEmail = null
-                    showAddAuthorizedEmail = true
-                },
-                onEditAuthorizedEmail = {
-                    editingAuthorizedEmail = it
-                    showAddAuthorizedEmail = true
-                },
-                onDeleteAuthorizedEmail = { pendingDeleteAuthorizedEmail = it }
-            )
-            3 -> SettingsAndBackupTab(
+        AnimatedContent(
+            targetState = subPage,
+            transitionSpec = { fadeIn(tween(150)).togetherWith(fadeOut(tween(100))) },
+            label = "admin_subpage_transition",
+            modifier = Modifier.weight(1f)
+        ) { page ->
+            when (page) {
+                AdminSubPage.NOTIFICATIONS -> NotificationsTab(notifications)
+                AdminSubPage.AUDIT -> AuditLogsTab(user, auditLogs)
+                AdminSubPage.USERS -> UsersTab(
+                    currentUser = user,
+                    users = users,
+                    authorizedEmails = authorizedEmails,
+                    onEditUser = { editingUser = it },
+                    onDeleteUser = { pendingDeleteUser = it },
+                    onAddAuthorizedEmail = {
+                        editingAuthorizedEmail = null
+                        showAddAuthorizedEmail = true
+                    },
+                    onEditAuthorizedEmail = {
+                        editingAuthorizedEmail = it
+                        showAddAuthorizedEmail = true
+                    },
+                    onDeleteAuthorizedEmail = { pendingDeleteAuthorizedEmail = it }
+                )
+                AdminSubPage.HUB -> SettingsAndBackupTab(
                 user = user,
                 activeGroupId = activeGroupId,
+                groups = groups,
+                users = users,
+                authorizedEmails = authorizedEmails,
                 activities = activities,
                 payments = payments,
                 expenses = expenses,
@@ -236,6 +300,25 @@ fun AdminScreen(
                 autoBackups = autoBackups,
                 onToggleDarkMode = onToggleDarkMode,
                 onUpdateSettings = onUpdateSettings,
+                onSaveDriveConfig = onSaveDriveConfig,
+                onCreateBackupFile = {
+                    runCatching {
+                        ExportUtils.exportFullBackupJson(
+                            context = context,
+                            scouts = scouts,
+                            sessions = sessions,
+                            attendanceRecords = attendanceRecords,
+                            activities = activities,
+                            payments = payments,
+                            expenses = expenses,
+                            badges = badges,
+                            evaluations = evaluations,
+                            careerEvents = careerEvents,
+                            challenges = challenges,
+                            tasks = tasks
+                        )
+                    }.getOrNull()
+                },
                 onExportBackup = {
                     try {
                         val file = ExportUtils.exportFullBackupJson(
@@ -283,10 +366,26 @@ fun AdminScreen(
                 onRequestGroupReset = { reset ->
                     pendingResetConfirm = reset
                 },
+                onOpenUsersPage = { subPage = AdminSubPage.USERS },
+                onOpenNotificationsPage = { subPage = AdminSubPage.NOTIFICATIONS },
+                onOpenAuditPage = { subPage = AdminSubPage.AUDIT },
+                onEditDisplayName = { showEditDisplayName = true },
                 onMessage = onMessage,
                 onSignOut = onSignOut
             )
+            }
         }
+    }
+
+    if (showEditDisplayName) {
+        EditDisplayNameDialog(
+            currentName = user.displayName,
+            onDismiss = { showEditDisplayName = false },
+            onSave = { newName ->
+                onUpdateDisplayName(newName)
+                showEditDisplayName = false
+            }
+        )
     }
 
     editingUser?.let { target ->
@@ -776,6 +875,9 @@ private fun UsersTab(
 private fun SettingsAndBackupTab(
     user: UserAccount,
     activeGroupId: String,
+    groups: List<ScoutGroup>,
+    users: List<UserAccount>,
+    authorizedEmails: List<AuthorizedEmail>,
     activities: List<ScoutActivity>,
     payments: List<FundPayment>,
     expenses: List<FundExpense>,
@@ -784,16 +886,24 @@ private fun SettingsAndBackupTab(
     autoBackups: List<File>,
     onToggleDarkMode: (Boolean) -> Unit,
     onUpdateSettings: (AppSettings) -> Unit,
+    onSaveDriveConfig: (DriveAssociationFolders, String) -> Unit,
+    onCreateBackupFile: () -> File?,
     onExportBackup: () -> Unit,
     onPickRestoreFile: () -> Unit,
     onShareAutoBackup: (File) -> Unit,
     onRestoreAutoBackup: (File) -> Unit,
     onRequestGroupReset: (PendingGroupReset) -> Unit,
+    onOpenUsersPage: () -> Unit,
+    onOpenNotificationsPage: () -> Unit,
+    onOpenAuditPage: () -> Unit,
+    onEditDisplayName: () -> Unit,
     onMessage: (String) -> Unit,
     onSignOut: () -> Unit
 ) {
     val isSupervisor = user.parsedRole == UserRole.GENERAL_SUPERVISOR
+    val canManageUsersOrView = user.parsedRole.canManageUsers || user.parsedRole == UserRole.CATEGORY_LEADER
     val canResetGroup = user.parsedRole.canManageScouts
+    val pendingUsersCount = users.count { it.parsedStatus == AccountStatus.PENDING }
     var selectedResetGroupId by remember(activeGroupId, user.groupId, user.parsedRole) {
         val initial = if (user.parsedRole.canViewAllGroups) {
             activeGroupId.ifBlank { PRESEEDED_GROUPS.first().id }
@@ -811,50 +921,171 @@ private fun SettingsAndBackupTab(
     var activeYear by remember(settings?.activeYear) { mutableStateOf((settings?.activeYear ?: FormatUtils.currentYear().toLong()).toString()) }
     var githubRepo by remember(settings?.githubRepo) { mutableStateOf(settings?.githubRepo ?: "") }
 
-    LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    LazyColumn(
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        // Group 1: Account & Personal Profile
+        item {
+            AdminGroupHeader(
+                icon = Icons.Rounded.Person,
+                title = "حسابي والملف الشخصي",
+                description = "بيانات الدخول، الاسم الرسمي الظاهر في التطبيق والتقارير، والمظهر",
+                accent = ScoutGreenPrimary
+            )
+        }
         item {
             Card(
-                shape = RoundedCornerShape(18.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                shape = RoundedCornerShape(20.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                elevation = CardDefaults.cardElevation(defaultElevation = 1.5.dp),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f))
             ) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(user.displayName.ifBlank { "القائد" }, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                    Text(user.email, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    RoleBadge(user.parsedRole)
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = user.displayName.ifBlank { "القائد" },
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.testTag("admin_account_display_name")
+                            )
+                            Text(
+                                text = user.email,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        RoleBadge(user.parsedRole)
+                    }
+                    OutlinedButton(
+                        onClick = onEditDisplayName,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("edit_display_name_button")
+                    ) {
+                        Icon(Icons.Rounded.Edit, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("تغيير اسم الحساب الظاهر")
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                            Icon(Icons.Rounded.DarkMode, contentDescription = "الوضع الداكن", tint = MaterialTheme.colorScheme.primary)
+                            Spacer(Modifier.width(10.dp))
+                            Column {
+                                Text("الوضع الداكن", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                                Text("يحفظ اختيارك تلقائياً على جميع الشاشات", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                        Switch(
+                            checked = isDarkMode,
+                            onCheckedChange = onToggleDarkMode,
+                            modifier = Modifier.testTag("dark_mode_switch")
+                        )
+                    }
                 }
             }
         }
 
+        // Group 2: Users, Permissions & Activity Logs
         item {
-            Card(
-                shape = RoundedCornerShape(18.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(16.dp)
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Rounded.DarkMode, contentDescription = "الوضع الداكن", tint = MaterialTheme.colorScheme.primary)
-                        Spacer(Modifier.width(12.dp))
-                        Column {
-                            Text("الوضع الداكن (Dark Mode)", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                            Text("يحفظ اختيارك تلقائياً على جميع الشاشات", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                    }
-                    Switch(
-                        checked = isDarkMode,
-                        onCheckedChange = onToggleDarkMode,
-                        modifier = Modifier.testTag("dark_mode_switch")
-                    )
-                }
+            AdminGroupHeader(
+                icon = Icons.Rounded.AdminPanelSettings,
+                title = "المستخدمون والمتابعة الإدارية",
+                description = "إدارة الحسابات والصلاحيات، الإشعارات، وسجل التدقيق",
+                accent = StatusPending
+            )
+        }
+        if (canManageUsersOrView) {
+            item {
+                AdminNavCard(
+                    icon = Icons.Rounded.AdminPanelSettings,
+                    title = "المستخدمون والصلاحيات",
+                    description = "اعتماد الحسابات الجديدة، تحديد الرتب والفرق، وإدارة البريد المرخّص به",
+                    accent = ScoutGreenPrimary,
+                    badge = if (pendingUsersCount > 0) "$pendingUsersCount طلب جديد" else "${users.size} حساب",
+                    badgeColor = if (pendingUsersCount > 0) ScoutGold else ScoutGreenPrimary,
+                    testTag = "admin_open_users_card",
+                    onClick = onOpenUsersPage
+                )
             }
+        }
+        item {
+            AdminNavCard(
+                icon = Icons.Rounded.Notifications,
+                title = "الإشعارات والتنبيهات",
+                description = "متابعة تنبيهات الحسابات والأفراد والأنشطة والتقارير الفورية",
+                accent = StatusPending,
+                badge = "عرض",
+                badgeColor = StatusPending,
+                testTag = "admin_open_notifications_card",
+                onClick = onOpenNotificationsPage
+            )
+        }
+        item {
+            AdminNavCard(
+                icon = Icons.Rounded.History,
+                title = "سجل التدقيق وآخر التحديثات",
+                description = "سجل موثّق لجميع الإضافات والتعديلات والحركات المالية دون حذف",
+                accent = ScoutGold,
+                badge = if (user.parsedRole.canViewAuditLogs) "متاح" else "مقيّد",
+                badgeColor = if (user.parsedRole.canViewAuditLogs) ScoutGold else StatusExcused,
+                testTag = "admin_open_audit_card",
+                onClick = onOpenAuditPage
+            )
+        }
+
+        // Group 3: Google Drive Cloud Storage (preserved intact)
+        item {
+            AdminGroupHeader(
+                icon = Icons.Rounded.CloudUpload,
+                title = "التخزين السحابي (Google Drive)",
+                description = "ربط الصور والملفات والتقارير PDF والنسخ الاحتياطية على السحابة",
+                accent = ScoutGreenPrimary
+            )
+        }
+
+        item {
+            val activeGroup = remember(groups, activeGroupId) {
+                groups.firstOrNull { it.groupId == activeGroupId || it.id == activeGroupId }
+            }
+            GoogleDriveSettingsCard(
+                user = user,
+                activeGroup = activeGroup,
+                groups = groups,
+                users = users,
+                authorizedEmails = authorizedEmails,
+                settings = settings,
+                onSaveDriveConfig = onSaveDriveConfig,
+                onCreateBackupFile = onCreateBackupFile,
+                onMessage = onMessage
+            )
         }
 
         if (isSupervisor) {
+            item {
+                AdminGroupHeader(
+                    icon = Icons.Rounded.Settings,
+                    title = "إعدادات الجمعية العامة",
+                    description = "الاسم الرسمي، الشعار، حدود الاشتراك الشهري، ومستودع التحديثات",
+                    accent = ScoutGreenPrimary
+                )
+            }
             item {
                 Card(
                     shape = RoundedCornerShape(18.dp),
@@ -964,6 +1195,16 @@ private fun SettingsAndBackupTab(
             }
         }
 
+        // Group 4: Backup & Restore
+        item {
+            AdminGroupHeader(
+                icon = Icons.Rounded.Backup,
+                title = "النسخ الاحتياطي والاستعادة",
+                description = "تصدير واستعادة البيانات بصيغة JSON والنسخ اليومية التلقائية",
+                accent = ScoutGold
+            )
+        }
+
         item {
             Card(
                 shape = RoundedCornerShape(18.dp),
@@ -1034,6 +1275,16 @@ private fun SettingsAndBackupTab(
         }
 
         if (canResetGroup && selectedResetGroupId.isNotBlank()) {
+            // Group 6: Sensitive Operations (Isolated Danger Zone)
+            item {
+                Spacer(Modifier.height(6.dp))
+                AdminGroupHeader(
+                    icon = Icons.Rounded.Warning,
+                    title = "العمليات الحساسة (الحذف والتصفير)",
+                    description = "إجراءات نهائية تتطلب رسالة تأكيد وعدّاً تنازلياً قبل التنفيذ",
+                    accent = StatusAbsent
+                )
+            }
             item {
                 val targetName = ScoutsRepository.groupDisplayName(selectedResetGroupId)
                 val targetActivitiesCount = activities.count { it.groupId == selectedResetGroupId }
@@ -1041,16 +1292,16 @@ private fun SettingsAndBackupTab(
                 val targetExpensesCount = expenses.count { it.groupId == selectedResetGroupId }
 
                 Card(
-                    shape = RoundedCornerShape(18.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                    border = BorderStroke(1.dp, StatusAbsent.copy(alpha = 0.45f))
+                    shape = RoundedCornerShape(20.dp),
+                    colors = CardDefaults.cardColors(containerColor = StatusAbsent.copy(alpha = 0.04f)),
+                    border = BorderStroke(1.5.dp, StatusAbsent.copy(alpha = 0.5f))
                 ) {
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Rounded.Warning, contentDescription = "تصفير الفرقة", tint = StatusAbsent)
+                            Icon(Icons.Rounded.Warning, contentDescription = "العمليات الحساسة", tint = StatusAbsent)
                             Spacer(Modifier.width(8.dp))
                             Text(
-                                "تصفير الفرقة (منطقة خطرة)",
+                                "منطقة الحذف والتصفير",
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.Bold,
                                 color = StatusAbsent
@@ -1153,11 +1404,36 @@ private fun SettingsAndBackupTab(
                             Spacer(Modifier.width(6.dp))
                             Text("حذف جميع بيانات صندوق الفرقة")
                         }
+                        if (isSupervisor) {
+                            OutlinedButton(
+                                onClick = onOpenUsersPage,
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = StatusAbsent),
+                                border = BorderStroke(1.dp, StatusAbsent.copy(alpha = 0.45f)),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                                    .testTag("danger_zone_manage_user_deletion_button")
+                            ) {
+                                Icon(Icons.Rounded.Delete, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("إدارة أو حذف حساب مستخدم (مع تأكيد)")
+                            }
+                        }
                     }
                 }
             }
         }
 
+        // Group 5: Association Updates
+        item {
+            AdminGroupHeader(
+                icon = Icons.Rounded.SystemUpdate,
+                title = "تحديثات التطبيق والمزامنة",
+                description = "التحقق من الإصدارات الجديدة وحالة المزامنة الفورية",
+                accent = ScoutGreenPrimary
+            )
+        }
         item {
             val ctx = LocalContext.current
             val scope = rememberCoroutineScope()
@@ -1475,5 +1751,172 @@ private fun AuthorizedEmailDialog(
             }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("إلغاء") } }
+    )
+}
+
+@Composable
+private fun AdminGroupHeader(
+    icon: ImageVector,
+    title: String,
+    description: String,
+    accent: Color
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 4.dp, start = 2.dp, end = 2.dp)
+    ) {
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .size(36.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(accent.copy(alpha = 0.14f))
+        ) {
+            Icon(imageVector = icon, contentDescription = null, tint = accent, modifier = Modifier.size(20.dp))
+        }
+        Spacer(Modifier.width(10.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onBackground
+            )
+            Text(
+                text = description,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
+private fun AdminNavCard(
+    icon: ImageVector,
+    title: String,
+    description: String,
+    accent: Color,
+    badge: String,
+    badgeColor: Color,
+    testTag: String,
+    onClick: () -> Unit
+) {
+    Card(
+        shape = RoundedCornerShape(18.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .testTag(testTag)
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.padding(14.dp)
+        ) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(44.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(accent.copy(alpha = 0.14f))
+            ) {
+                Icon(imageVector = icon, contentDescription = title, tint = accent, modifier = Modifier.size(22.dp))
+            }
+            Spacer(Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = description,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(Modifier.height(4.dp))
+                StatusPill(text = badge, color = badgeColor)
+            }
+            Icon(
+                imageVector = Icons.Rounded.ChevronLeft,
+                contentDescription = "فتح $title",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+}
+
+@Composable
+private fun EditDisplayNameDialog(
+    currentName: String,
+    onDismiss: () -> Unit,
+    onSave: (String) -> Unit
+) {
+    var name by remember { mutableStateOf(currentName) }
+    var error by remember { mutableStateOf<String?>(null) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        shape = RoundedCornerShape(24.dp),
+        title = {
+            UnifiedDialogHeader(
+                title = "تغيير اسم الحساب الظاهر",
+                subtitle = "يظهر هذا الاسم في التطبيق والتقارير دون تغيير بيانات الدخول",
+                onDismiss = onDismiss,
+                closeTestTag = "edit_display_name_close_button"
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = {
+                        name = it
+                        error = null
+                    },
+                    label = { Text("الاسم الرسمي الظاهر") },
+                    placeholder = { Text("مثال: القائد أحمد حسن — قائد فرقة") },
+                    supportingText = { Text("يمكنك كتابة الاسم الكامل مع الصفة أو المنصب") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("edit_display_name_input")
+                )
+                if (!error.isNullOrBlank()) {
+                    Text(error ?: "", style = MaterialTheme.typography.bodySmall, color = StatusAbsent)
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                shape = RoundedCornerShape(12.dp),
+                onClick = {
+                    val clean = name.trim()
+                    if (clean.length !in 2..120) {
+                        error = "يرجى إدخال اسم بين حرفين و120 حرفاً."
+                    } else {
+                        onSave(clean)
+                    }
+                },
+                modifier = Modifier.testTag("save_display_name_button")
+            ) {
+                Text("حفظ الاسم")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("إلغاء") }
+        }
     )
 }

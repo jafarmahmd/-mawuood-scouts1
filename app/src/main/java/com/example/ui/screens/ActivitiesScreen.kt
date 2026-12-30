@@ -74,6 +74,10 @@ import com.example.ui.theme.ScoutGold
 import com.example.ui.theme.ScoutGreenPrimary
 import com.example.ui.theme.StatusAbsent
 import com.example.ui.theme.StatusPresent
+import com.example.data.model.ScoutGroup
+import com.example.ui.components.PdfReadyDriveDialog
+import com.example.ui.components.PendingPdfDriveAction
+import com.example.ui.components.rememberDriveAuthController
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -96,6 +100,7 @@ private data class PendingMonthlyExport(
 fun ActivitiesScreen(
     user: UserAccount,
     activeGroupId: String,
+    activeGroup: ScoutGroup? = null,
     scouts: List<Scout>,
     activities: List<ScoutActivity>,
     attendanceRecords: List<AttendanceRecord>,
@@ -105,6 +110,8 @@ fun ActivitiesScreen(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val driveAuth = rememberDriveAuthController(onMessage)
+    val driveMediaFolderId = activeGroup?.driveMediaFolderId.orEmpty()
     var search by remember { mutableStateOf("") }
     var tabFilter by remember { mutableStateOf(ActivityTabFilter.ALL) }
     var selectionMode by remember { mutableStateOf(false) }
@@ -116,6 +123,8 @@ fun ActivitiesScreen(
     var deletingActivity by remember { mutableStateOf<ScoutActivity?>(null) }
     var showExportChoiceDialog by remember { mutableStateOf(false) }
     var pendingExport by remember { mutableStateOf<PendingMonthlyExport?>(null) }
+    var pendingPdfDrive by remember { mutableStateOf<PendingPdfDriveAction?>(null) }
+    var pendingPdfLinkTarget by remember { mutableStateOf<ScoutActivity?>(null) }
     var exportingPdf by remember { mutableStateOf(false) }
 
     // Pressing Back exits multi-select mode cleanly before navigating away.
@@ -599,6 +608,8 @@ fun ActivitiesScreen(
             existingRecords = existingRecs,
             groupId = activeGroupId,
             groupScouts = groupScouts,
+            driveMediaFolderId = driveMediaFolderId,
+            onMessage = onMessage,
             onDismiss = { showEditor = false },
             onSave = { act, entries ->
                 onSaveActivityWithAttendance(act, entries, editingActivity == null)
@@ -637,7 +648,18 @@ fun ActivitiesScreen(
                     }
                     exportingPdf = false
                     result.onSuccess { file ->
-                        ExportUtils.shareFile(context, file, "application/pdf", "مشاركة تقرير النشاط PDF")
+                        if (driveMediaFolderId.isNotBlank()) {
+                            pendingPdfLinkTarget = act
+                            pendingPdfDrive = PendingPdfDriveAction(
+                                file = file,
+                                title = "تقرير نشاط: ${act.title}",
+                                shareTitle = "مشاركة تقرير النشاط PDF",
+                                targetFolderId = driveMediaFolderId,
+                                folderLabel = "صور الأنشطة والتقارير العامة"
+                            )
+                        } else {
+                            ExportUtils.shareFile(context, file, "application/pdf", "مشاركة تقرير النشاط PDF")
+                        }
                     }.onFailure {
                         onMessage("تعذّر تصدير تقرير النشاط PDF.")
                     }
@@ -732,15 +754,47 @@ fun ActivitiesScreen(
                             selectionMode = false
                             selectedIds.clear()
                         }
-                        ExportUtils.shareFile(
-                            context,
-                            file,
-                            "application/pdf",
-                            if (req.isPlanned) "مشاركة تقرير النشاطات المخططة PDF" else "مشاركة تقرير النشاطات المنفذة PDF"
-                        )
+                        val shareTitle = if (req.isPlanned) "مشاركة تقرير النشاطات المخططة PDF" else "مشاركة تقرير النشاطات المنفذة PDF"
+                        if (driveMediaFolderId.isNotBlank()) {
+                            pendingPdfLinkTarget = null
+                            pendingPdfDrive = PendingPdfDriveAction(
+                                file = file,
+                                title = if (req.isPlanned) "تقرير النشاطات المخططة — $selectedMonth/$selectedYear" else "تقرير النشاطات المنفذة — $selectedMonth/$selectedYear",
+                                shareTitle = shareTitle,
+                                targetFolderId = driveMediaFolderId,
+                                folderLabel = "صور الأنشطة والتقارير العامة"
+                            )
+                        } else {
+                            ExportUtils.shareFile(context, file, "application/pdf", shareTitle)
+                        }
                     }.onFailure { err ->
                         onMessage("تعذّر إنشاء التقرير: ${err.localizedMessage ?: "خطأ غير متوقع"}")
                     }
+                }
+            }
+        )
+    }
+
+    pendingPdfDrive?.let { pdfAction ->
+        val linkTarget = pendingPdfLinkTarget
+        PdfReadyDriveDialog(
+            action = pdfAction,
+            driveAuth = driveAuth,
+            onDismiss = {
+                pendingPdfDrive = null
+                pendingPdfLinkTarget = null
+            },
+            onMessage = onMessage,
+            onUploaded = { uploaded ->
+                if (linkTarget != null) {
+                    onSaveActivityWithAttendance(
+                        linkTarget.copy(
+                            pdfReportUrl = uploaded.webViewLink,
+                            pdfReportTitle = "تقرير النشاط على Google Drive"
+                        ),
+                        emptyList(),
+                        false
+                    )
                 }
             }
         )

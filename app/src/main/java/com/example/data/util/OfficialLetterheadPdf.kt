@@ -114,6 +114,14 @@ object ActivityPhotoStore {
                     decodeSampledFromUri(context, Uri.parse(clean), maxSizePx)
                 }
                 clean.startsWith("https://", ignoreCase = true) -> {
+                    val driveId = com.example.data.repository.GoogleDriveRepository.extractDriveFileId(clean)
+                    val cachedToken = com.example.data.repository.DriveAuthHelper.currentCachedToken()
+                    if (!driveId.isNullOrBlank() && !cachedToken.isNullOrBlank()) {
+                        val driveBytes = com.example.data.repository.GoogleDriveRepository.downloadAuthorizedBytes(cachedToken, driveId)
+                        if (driveBytes != null) {
+                            return@runCatching decodeSampledFromBytes(driveBytes, maxSizePx)
+                        }
+                    }
                     val conn = (URL(clean).openConnection() as HttpURLConnection).apply {
                         connectTimeout = 5000
                         readTimeout = 7000

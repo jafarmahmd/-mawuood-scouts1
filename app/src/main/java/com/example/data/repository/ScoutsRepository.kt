@@ -267,6 +267,46 @@ class ScoutsRepository(
         }
     }
 
+    suspend fun updateOwnDisplayName(actor: UserAccount, newDisplayName: String): Result<Unit> {
+        val clean = newDisplayName.trim()
+        if (clean.length !in 2..120) {
+            return Result.failure(IllegalArgumentException("يرجى إدخال اسم ظاهر بين حرفين و120 حرفاً."))
+        }
+        val uid = try {
+            requireUserId()
+        } catch (e: Exception) {
+            return Result.failure(e)
+        }
+        val path = "users/$uid"
+        return try {
+            db.collection("users").document(uid).update(
+                mapOf(
+                    "displayName" to clean,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            val updatedActor = actor.copy(displayName = clean)
+            runCatching {
+                writeAuditLog(
+                    actor = updatedActor,
+                    groupId = if (actor.parsedRole.canViewAllGroups) "all" else actor.groupId.ifBlank { "all" },
+                    groupName = groupDisplayName(actor.groupId),
+                    entityType = "user",
+                    entityId = uid,
+                    action = "تعديل الاسم الظاهر للحساب",
+                    before = actor.displayName,
+                    after = clean
+                )
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
     suspend fun deleteUserAccount(target: UserAccount, actor: UserAccount): Result<Unit> {
         val targetUid = target.uid.ifBlank { target.id }
         if (targetUid == actor.uid) {
@@ -458,6 +498,36 @@ class ScoutsRepository(
         }
     }
 
+    suspend fun saveGroupDriveFolders(
+        groupId: String,
+        folderId: String,
+        mediaFolderId: String,
+        fundFolderId: String,
+        actor: UserAccount
+    ): Result<Unit> {
+        val path = "groups/$groupId"
+        return try {
+            requireUserId()
+            if (!actor.parsedRole.canViewAllGroups) {
+                return Result.failure(IllegalStateException("تحديث مجلدات Google Drive متاح للمشرف العام وقائد الفئة فقط."))
+            }
+            db.collection("groups").document(groupId).update(
+                mapOf(
+                    "driveFolderId" to folderId.trim().take(128),
+                    "driveMediaFolderId" to mediaFolderId.trim().take(128),
+                    "driveFundFolderId" to fundFolderId.trim().take(128),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
     // --- Scouts ---
     fun observeScouts(actor: UserAccount, selectedGroupId: String?): Flow<List<Scout>> {
         val uid = actor.uid
@@ -504,6 +574,11 @@ class ScoutsRepository(
                 "experienceLevel" to scout.parsedExperience.raw,
                 "categoryId" to ScoutCategory.SCOUT.raw,
                 "specialty" to scout.specialty.trim(),
+                "schoolName" to scout.schoolName.trim().take(160),
+                "schoolGrade" to scout.schoolGrade.trim().take(80),
+                "schoolSection" to scout.schoolSection.trim().take(40),
+                "schoolLocation" to scout.schoolLocation.trim().take(500),
+                "homeLocation" to scout.homeLocation.trim().take(500),
                 "notes" to scout.notes.trim(),
                 "photoUrl" to scout.photoUrl.trim(),
                 "status" to "active",
@@ -616,6 +691,11 @@ class ScoutsRepository(
                     "responsibility" to updated.parsedResponsibility.raw,
                     "experienceLevel" to updated.parsedExperience.raw,
                     "specialty" to updated.specialty.trim(),
+                    "schoolName" to updated.schoolName.trim().take(160),
+                    "schoolGrade" to updated.schoolGrade.trim().take(80),
+                    "schoolSection" to updated.schoolSection.trim().take(40),
+                    "schoolLocation" to updated.schoolLocation.trim().take(500),
+                    "homeLocation" to updated.homeLocation.trim().take(500),
                     "notes" to updated.notes.trim(),
                     "photoUrl" to updated.photoUrl.trim(),
                     "status" to updated.status,
@@ -1457,7 +1537,13 @@ class ScoutsRepository(
     suspend fun updateSettings(settings: AppSettings, actor: UserAccount): Result<Unit> {
         return try {
             val uid = requireUserId()
-            db.collection("settings").document("app_config").set(
+            val ref = db.collection("settings").document("app_config")
+            val existing = ref.get().await()
+            val driveEnabled = settings.driveEnabled || (existing.getBoolean("driveEnabled") ?: false)
+            val driveRoot = settings.driveRootFolderId.ifBlank { existing.getString("driveRootFolderId").orEmpty() }.take(128)
+            val driveBackup = settings.driveBackupFolderId.ifBlank { existing.getString("driveBackupFolderId").orEmpty() }.take(128)
+            val driveOwner = settings.driveOwnerEmail.ifBlank { existing.getString("driveOwnerEmail").orEmpty() }.take(200)
+            ref.set(
                 mapOf(
                     "orgName" to settings.orgName.trim().ifBlank { ORG_NAME_AR },
                     "motto" to settings.motto.trim().ifBlank { ORG_MOTTO_AR },
@@ -1466,6 +1552,10 @@ class ScoutsRepository(
                     "maxFeeIqd" to settings.maxFeeIqd.coerceIn(1000L, 100000L),
                     "activeYear" to settings.activeYear.coerceIn(2020L, 2100L),
                     "githubRepo" to settings.githubRepo.trim().take(160),
+                    "driveEnabled" to driveEnabled,
+                    "driveRootFolderId" to driveRoot,
+                    "driveBackupFolderId" to driveBackup,
+                    "driveOwnerEmail" to driveOwner,
                     "updatedBy" to uid,
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
@@ -1474,6 +1564,64 @@ class ScoutsRepository(
                 actor, "all", ORG_NAME_AR,
                 "settings", "app_config", "تحديث إعدادات الجمعية",
                 "", "الاشتراك الافتراضي: ${FormatUtils.formatIqd(settings.defaultMonthlyFeeIqd)}"
+            )
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, "settings/app_config")
+            Result.failure(e)
+        }
+    }
+
+    suspend fun saveDriveSettings(
+        driveEnabled: Boolean,
+        rootFolderId: String,
+        backupFolderId: String,
+        ownerEmail: String,
+        actor: UserAccount
+    ): Result<Unit> {
+        return try {
+            val uid = requireUserId()
+            if (actor.parsedRole != UserRole.GENERAL_SUPERVISOR) {
+                return Result.failure(IllegalStateException("إعداد التخزين السحابي Google Drive متاح للمشرف العام فقط."))
+            }
+            val ref = db.collection("settings").document("app_config")
+            val existing = ref.get().await()
+            if (existing.exists()) {
+                ref.update(
+                    mapOf(
+                        "driveEnabled" to driveEnabled,
+                        "driveRootFolderId" to rootFolderId.trim().take(128),
+                        "driveBackupFolderId" to backupFolderId.trim().take(128),
+                        "driveOwnerEmail" to ownerEmail.trim().take(200),
+                        "updatedBy" to uid,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            } else {
+                ref.set(
+                    mapOf(
+                        "orgName" to ORG_NAME_AR,
+                        "motto" to ORG_MOTTO_AR,
+                        "defaultMonthlyFeeIqd" to 5000,
+                        "minFeeIqd" to 1000,
+                        "maxFeeIqd" to 30000,
+                        "activeYear" to FormatUtils.currentYear(),
+                        "githubRepo" to "",
+                        "driveEnabled" to driveEnabled,
+                        "driveRootFolderId" to rootFolderId.trim().take(128),
+                        "driveBackupFolderId" to backupFolderId.trim().take(128),
+                        "driveOwnerEmail" to ownerEmail.trim().take(200),
+                        "updatedBy" to uid,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+            writeAuditLog(
+                actor, "all", ORG_NAME_AR,
+                "settings", "drive_config", "تحديث ربط Google Drive السحابي",
+                "", "الحالة: ${if (driveEnabled) "مفعّل" else "معطّل"} | المالك: ${ownerEmail.ifBlank { "-" }}"
             )
             Result.success(Unit)
         } catch (e: CancellationException) {
@@ -1548,6 +1696,11 @@ class ScoutsRepository(
                             }.orEmpty().ifBlank { "new" },
                             "categoryId" to ScoutCategory.SCOUT.raw,
                             "specialty" to o.optString("specialty").trim().take(120),
+                            "schoolName" to o.optString("schoolName").trim().take(160),
+                            "schoolGrade" to o.optString("schoolGrade").trim().take(80),
+                            "schoolSection" to o.optString("schoolSection").trim().take(40),
+                            "schoolLocation" to o.optString("schoolLocation").trim().take(500),
+                            "homeLocation" to o.optString("homeLocation").trim().take(500),
                             "notes" to o.optString("notes").trim().take(1000),
                             "photoUrl" to "",
                             "status" to status,

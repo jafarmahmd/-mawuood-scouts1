@@ -873,4 +873,211 @@ test("Scout responsibility, experienceLevel, activity plannedMonth, and group re
   await assertSucceeds(catDb.collection("fundExpenses").doc("exp_cat").delete());
 });
 
+test("Google Drive folder metadata allowed on groups/settings with strict RBAC", async () => {
+  const adminDb = testEnv.authenticatedContext(ADMIN_UID, { email: ADMIN_EMAIL, email_verified: true }).firestore();
+  const catDb = testEnv.authenticatedContext(CAT_UID).firestore();
+  const lg1 = testEnv.authenticatedContext(LEADER_G1_UID).firestore();
+  const ag1 = testEnv.authenticatedContext(ADMIN_G1_UID).firestore();
+  const ts = pastDate();
+
+  // Supervisor sets Drive config in settings/app_config
+  await assertSucceeds(adminDb.collection("settings").doc("app_config").set({
+    orgName: "جمعية كشافة الموعود الإسلامية",
+    motto: "كن دائماً مستعداً",
+    defaultMonthlyFeeIqd: 5000,
+    minFeeIqd: 1000,
+    maxFeeIqd: 30000,
+    activeYear: 2026,
+    githubRepo: "",
+    driveEnabled: true,
+    driveRootFolderId: "rootFolder123",
+    driveBackupFolderId: "backupFolder456",
+    driveOwnerEmail: ADMIN_EMAIL,
+    updatedBy: ADMIN_UID,
+    updatedAt: ts,
+  }));
+
+  // GROUP_ADMIN and GROUP_LEADER blocked from writing settings Drive config
+  await assertFails(ag1.collection("settings").doc("app_config").update({
+    driveEnabled: false,
+    updatedAt: ts,
+  }));
+  await assertFails(lg1.collection("settings").doc("app_config").update({
+    driveRootFolderId: "spoofed",
+    updatedAt: ts,
+  }));
+
+  // Supervisor and Category Leader can update group Drive folder IDs
+  await assertSucceeds(adminDb.collection("groups").doc(G1).update({
+    driveFolderId: "grp1Folder",
+    driveMediaFolderId: "grp1MediaFolder",
+    driveFundFolderId: "grp1FundFolder",
+    updatedAt: ts,
+  }));
+  await assertSucceeds(catDb.collection("groups").doc(G2).update({
+    driveFolderId: "grp2Folder",
+    driveMediaFolderId: "grp2MediaFolder",
+    driveFundFolderId: "grp2FundFolder",
+    updatedAt: ts,
+  }));
+
+  // GROUP_ADMIN and GROUP_LEADER blocked from changing group Drive folder IDs
+  await assertFails(ag1.collection("groups").doc(G1).update({
+    driveFundFolderId: "hijacked",
+    updatedAt: ts,
+  }));
+  await assertFails(lg1.collection("groups").doc(G1).update({
+    driveMediaFolderId: "hijacked",
+    updatedAt: ts,
+  }));
+
+  // Arbitrary unknown fields on settings rejected
+  await assertFails(adminDb.collection("settings").doc("app_config").update({
+    unexpectedField: "bad",
+    updatedAt: ts,
+  }));
+});
+
+test("Scout optional school and location fields obey validation and group RBAC", async () => {
+  const adminDb = testEnv.authenticatedContext(ADMIN_UID, { email: ADMIN_EMAIL, email_verified: true }).firestore();
+  const lg1 = testEnv.authenticatedContext(LEADER_G1_UID).firestore();
+  const lg2 = testEnv.authenticatedContext(LEADER_G2_UID).firestore();
+  const ag1 = testEnv.authenticatedContext(ADMIN_G1_UID).firestore();
+  const ts = pastDate();
+
+  // Existing scout without any school/location fields still succeeds
+  await assertSucceeds(lg1.collection("scouts").doc("sc_legacy").set({
+    scoutCode: "MW-2001",
+    fullName: "علي حسن محمد",
+    birthDate: "2012-03-10",
+    joinDate: "2026-01-15",
+    groupId: G1,
+    groupName: "فرقة لواء الحمد (المقر)",
+    scoutLevel: "SCOUT",
+    status: "active",
+    createdBy: LEADER_G1_UID,
+    createdByName: "قائد لواء الحمد",
+    version: 1,
+    createdAt: ts,
+    updatedAt: ts,
+  }));
+
+  // Creating scout with all 5 optional school & location fields succeeds for own group leader
+  await assertSucceeds(lg1.collection("scouts").doc("sc_with_school").set({
+    scoutCode: "MW-2002",
+    fullName: "حسين كريم جاسم",
+    birthDate: "2011-08-22",
+    joinDate: "2026-02-01",
+    groupId: G1,
+    groupName: "فرقة لواء الحمد (المقر)",
+    scoutLevel: "SCOUT",
+    status: "active",
+    schoolName: "متوسطة النور للبنين",
+    schoolGrade: "الثالث المتوسط",
+    schoolSection: "أ",
+    schoolLocation: "https://maps.google.com/?q=33.3152,44.3661",
+    homeLocation: "بغداد - الكرادة الشرقية قرب ساحة كهرمانة",
+    createdBy: LEADER_G1_UID,
+    createdByName: "قائد لواء الحمد",
+    version: 1,
+    createdAt: ts,
+    updatedAt: ts,
+  }));
+
+  // Updating school & location fields succeeds for own group leader
+  await assertSucceeds(lg1.collection("scouts").doc("sc_legacy").update({
+    schoolName: "ثانوية الموعود",
+    schoolGrade: "الأول الثانوي",
+    schoolSection: "ب",
+    schoolLocation: "geo:33.3152,44.3661?q=school",
+    homeLocation: "https://maps.app.goo.gl/example123",
+    version: 2,
+    updatedAt: ts,
+  }));
+
+  // Over-length field values rejected
+  await assertFails(lg1.collection("scouts").doc("sc_legacy").update({
+    schoolName: "س".repeat(161),
+    version: 3,
+    updatedAt: ts,
+  }));
+  await assertFails(lg1.collection("scouts").doc("sc_legacy").update({
+    schoolLocation: "x".repeat(501),
+    version: 3,
+    updatedAt: ts,
+  }));
+
+  // Own-group GROUP_ADMIN can read but cannot edit school/location fields
+  await assertSucceeds(ag1.collection("scouts").doc("sc_with_school").get());
+  await assertFails(ag1.collection("scouts").doc("sc_with_school").update({
+    schoolName: "تعديل غير مصرح",
+    version: 2,
+    updatedAt: ts,
+  }));
+
+  // Cross-group leader (G2) cannot read or edit G1 scout school/location fields
+  await assertFails(lg2.collection("scouts").doc("sc_with_school").get());
+  await assertFails(lg2.collection("scouts").doc("sc_with_school").update({
+    homeLocation: "تعديل من فرقة أخرى",
+    version: 2,
+    updatedAt: ts,
+  }));
+
+  // General supervisor can read & update
+  await assertSucceeds(adminDb.collection("scouts").doc("sc_with_school").get());
+  await assertSucceeds(adminDb.collection("scouts").doc("sc_with_school").update({
+    schoolSection: "ج",
+    version: 2,
+    updatedAt: ts,
+  }));
+});
+
+test("Users can update only their own official displayName without altering role, status, or groupId", async () => {
+  const ag1 = testEnv.authenticatedContext(ADMIN_G1_UID).firestore();
+  const lg1 = testEnv.authenticatedContext(LEADER_G1_UID).firestore();
+  const ts = pastDate();
+
+  // Valid self displayName updates succeed for GROUP_ADMIN and GROUP_LEADER
+  await assertSucceeds(ag1.collection("users").doc(ADMIN_G1_UID).update({
+    displayName: "أ. حسن كريم — إداري فرقة لواء الحمد",
+    updatedAt: ts,
+  }));
+  await assertSucceeds(lg1.collection("users").doc(LEADER_G1_UID).update({
+    displayName: "القائد علي محمد — قائد لواء الحمد",
+    updatedAt: ts,
+  }));
+
+  // Cannot escalate role, status, or groupId alongside displayName
+  await assertFails(ag1.collection("users").doc(ADMIN_G1_UID).update({
+    displayName: "اسم رسمي",
+    role: "GENERAL_SUPERVISOR",
+    updatedAt: ts,
+  }));
+  await assertFails(lg1.collection("users").doc(LEADER_G1_UID).update({
+    displayName: "اسم رسمي",
+    status: "pending",
+    updatedAt: ts,
+  }));
+  await assertFails(lg1.collection("users").doc(LEADER_G1_UID).update({
+    displayName: "اسم رسمي",
+    groupId: G2,
+    updatedAt: ts,
+  }));
+
+  // Cannot edit another user's displayName
+  await assertFails(lg1.collection("users").doc(ADMIN_G1_UID).update({
+    displayName: "تعديل غير مصرح",
+    updatedAt: ts,
+  }));
+
+  // Empty or >120 char displayName rejected
+  await assertFails(lg1.collection("users").doc(LEADER_G1_UID).update({
+    displayName: "",
+    updatedAt: ts,
+  }));
+  await assertFails(lg1.collection("users").doc(LEADER_G1_UID).update({
+    displayName: "ق".repeat(121),
+    updatedAt: ts,
+  }));
+});
 

@@ -267,6 +267,11 @@ class MainViewModel(
         repository.updateUserApproval(targetUid, newStatus, newRole, newGroupId, actor)
     }
 
+    fun updateOwnDisplayName(newDisplayName: String) =
+        launchAction("تم تحديث الاسم الظاهر للحساب بنجاح") { actor ->
+            repository.updateOwnDisplayName(actor, newDisplayName)
+        }
+
     fun saveAuthorizedEmail(
         email: String,
         displayName: String,
@@ -464,6 +469,47 @@ class MainViewModel(
         launchAction("تم حفظ إعدادات الجمعية") { actor ->
             repository.updateSettings(newSettings, actor)
         }
+
+    fun saveDriveFolderConfig(
+        folders: com.example.data.repository.DriveAssociationFolders,
+        ownerEmail: String,
+        onComplete: ((Boolean) -> Unit)? = null
+    ) {
+        val actor = (userState.value as? UiState.Success)?.data
+        if (actor == null || actor.parsedStatus != AccountStatus.APPROVED) {
+            _messages.tryEmit("ليس لديك صلاحية لتنفيذ هذه العملية.")
+            onComplete?.invoke(false)
+            return
+        }
+        viewModelScope.launch {
+            _isBusy.value = true
+            val settingsRes = repository.saveDriveSettings(
+                driveEnabled = true,
+                rootFolderId = folders.rootFolderId,
+                backupFolderId = folders.backupFolderId,
+                ownerEmail = ownerEmail,
+                actor = actor
+            )
+            var allOk = settingsRes.isSuccess
+            folders.groups.forEach { (gid, gf) ->
+                val res = repository.saveGroupDriveFolders(
+                    groupId = gid,
+                    folderId = gf.groupFolderId,
+                    mediaFolderId = gf.mediaFolderId,
+                    fundFolderId = gf.fundFolderId,
+                    actor = actor
+                )
+                if (res.isFailure) allOk = false
+            }
+            _isBusy.value = false
+            if (allOk) {
+                _messages.tryEmit("تم حفظ مجلدات Google Drive في النظام بنجاح.")
+            } else {
+                _messages.tryEmit("تعذّر حفظ بعض معرفات مجلدات Google Drive.")
+            }
+            onComplete?.invoke(allOk)
+        }
+    }
 
     fun updateGroupDetails(
         groupId: String,

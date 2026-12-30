@@ -171,6 +171,9 @@ service cloud.firestore {
              isOptionalString(data, 'description', 500) &&
              isOptionalString(data, 'meetingDay', 60) &&
              isOptionalString(data, 'leaderName', 120) &&
+             isOptionalString(data, 'driveFolderId', 128) &&
+             isOptionalString(data, 'driveMediaFolderId', 128) &&
+             isOptionalString(data, 'driveFundFolderId', 128) &&
              isValidTimestamp(data.createdAt) &&
              isValidTimestamp(data.updatedAt);
     }
@@ -191,6 +194,11 @@ service cloud.firestore {
              isOptionalString(data, 'guardianName', 120) &&
              isOptionalString(data, 'guardianPhone', 40) &&
              isOptionalString(data, 'specialty', 120) &&
+             isOptionalString(data, 'schoolName', 160) &&
+             isOptionalString(data, 'schoolGrade', 80) &&
+             isOptionalString(data, 'schoolSection', 40) &&
+             isOptionalString(data, 'schoolLocation', 500) &&
+             isOptionalString(data, 'homeLocation', 500) &&
              isOptionalString(data, 'notes', 1000) &&
               isOptionalString(data, 'photoUrl', 500) &&
               (!('responsibility' in data) || data.responsibility in ['', 'first_corporal', 'patrol_leader', 'quartermaster', 'treasurer', 'activities_officer', 'media_officer']) &&
@@ -370,6 +378,10 @@ service cloud.firestore {
              data.maxFeeIqd is int && data.maxFeeIqd >= 1000 && data.maxFeeIqd <= 100000 &&
              data.activeYear is int && data.activeYear >= 2020 && data.activeYear <= 2100 &&
              isOptionalString(data, 'githubRepo', 160) &&
+             isOptionalBool(data, 'driveEnabled') &&
+             isOptionalString(data, 'driveRootFolderId', 128) &&
+             isOptionalString(data, 'driveBackupFolderId', 128) &&
+             isOptionalString(data, 'driveOwnerEmail', 200) &&
              data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 128 &&
              isValidTimestamp(data.updatedAt);
     }
@@ -431,14 +443,14 @@ service cloud.firestore {
 
       allow create: if isGeneralSupervisor() && isValidId(groupId) &&
                        incoming().keys().hasAll(['name', 'shortName', 'headquarters', 'orderIndex', 'createdAt', 'updatedAt']) &&
-                       incoming().keys().hasOnly(['groupId', 'name', 'shortName', 'description', 'headquarters', 'meetingDay', 'leaderName', 'orderIndex', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['groupId', 'name', 'shortName', 'description', 'headquarters', 'meetingDay', 'leaderName', 'orderIndex', 'driveFolderId', 'driveMediaFolderId', 'driveFundFolderId', 'createdAt', 'updatedAt']) &&
                        isValidScoutGroup(incoming());
 
       allow update: if isSignedIn() && isValidId(groupId) &&
                        isValidScoutGroup(incoming()) &&
                        incoming().createdAt == existing().createdAt &&
                        canViewAllGroups() &&
-                       incoming().diff(existing()).affectedKeys().hasOnly(['name', 'shortName', 'description', 'meetingDay', 'leaderName', 'headquarters', 'orderIndex', 'updatedAt']);
+                       incoming().diff(existing()).affectedKeys().hasOnly(['name', 'shortName', 'description', 'meetingDay', 'leaderName', 'headquarters', 'orderIndex', 'driveFolderId', 'driveMediaFolderId', 'driveFundFolderId', 'updatedAt']);
 
       allow delete: if false;
     }
@@ -451,7 +463,7 @@ service cloud.firestore {
       allow create: if isSignedIn() && isValidId(scoutId) &&
                        incoming().createdBy == request.auth.uid &&
                        incoming().keys().hasAll(['scoutCode', 'fullName', 'birthDate', 'joinDate', 'groupId', 'groupName', 'scoutLevel', 'status', 'createdBy', 'createdByName', 'version', 'createdAt', 'updatedAt']) &&
-                       incoming().keys().hasOnly(['scoutCode', 'fullName', 'birthDate', 'phone', 'guardianName', 'guardianPhone', 'joinDate', 'groupId', 'groupName', 'scoutLevel', 'responsibility', 'experienceLevel', 'specialty', 'notes', 'photoUrl', 'status', 'categoryId', 'previousGroups', 'previousLevels', 'transferDates', 'createdBy', 'createdByName', 'version', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['scoutCode', 'fullName', 'birthDate', 'phone', 'guardianName', 'guardianPhone', 'joinDate', 'groupId', 'groupName', 'scoutLevel', 'responsibility', 'experienceLevel', 'specialty', 'schoolName', 'schoolGrade', 'schoolSection', 'schoolLocation', 'homeLocation', 'notes', 'photoUrl', 'status', 'categoryId', 'previousGroups', 'previousLevels', 'transferDates', 'createdBy', 'createdByName', 'version', 'createdAt', 'updatedAt']) &&
                        isValidScout(incoming()) &&
                        canManageGroup(incoming().groupId);
 
@@ -466,7 +478,8 @@ service cloud.firestore {
                        incoming().diff(existing()).affectedKeys().hasOnly([
                          'fullName', 'birthDate', 'phone', 'guardianName', 'guardianPhone',
                          'joinDate', 'groupId', 'groupName', 'scoutLevel', 'responsibility', 'experienceLevel',
-                         'specialty', 'notes', 'photoUrl', 'status', 'categoryId',
+                         'specialty', 'schoolName', 'schoolGrade', 'schoolSection', 'schoolLocation', 'homeLocation',
+                         'notes', 'photoUrl', 'status', 'categoryId',
                          'previousGroups', 'previousLevels', 'transferDates',
                          'version', 'updatedAt'
                        ]);
@@ -663,7 +676,10 @@ service cloud.firestore {
     // --- 12. settings ---
     match /settings/{settingId} {
       allow get, list: if isSignedIn() && isApproved();
-      allow create, update: if isGeneralSupervisor() && isValidId(settingId) && isValidSettings(incoming());
+      allow create, update: if isGeneralSupervisor() &&
+                               isValidId(settingId) &&
+                               incoming().keys().hasOnly(['orgName', 'motto', 'defaultMonthlyFeeIqd', 'minFeeIqd', 'maxFeeIqd', 'activeYear', 'githubRepo', 'driveEnabled', 'driveRootFolderId', 'driveBackupFolderId', 'driveOwnerEmail', 'updatedBy', 'updatedAt']) &&
+                               isValidSettings(incoming());
       allow delete: if false;
     }
 

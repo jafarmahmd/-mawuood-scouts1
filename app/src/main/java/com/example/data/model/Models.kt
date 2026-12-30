@@ -260,6 +260,9 @@ data class ScoutGroup(
     val meetingDay: String = "الجمعة",
     val leaderName: String = "",
     val orderIndex: Long = 0L,
+    val driveFolderId: String = "",
+    val driveMediaFolderId: String = "",
+    val driveFundFolderId: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
@@ -281,6 +284,11 @@ data class Scout(
     val responsibility: String = ScoutResponsibility.NONE.raw,
     val experienceLevel: String = ScoutExperience.NEW.raw,
     val specialty: String = "",
+    val schoolName: String = "",
+    val schoolGrade: String = "",
+    val schoolSection: String = "",
+    val schoolLocation: String = "",
+    val homeLocation: String = "",
     val notes: String = "",
     val photoUrl: String = "",
     val status: String = "active",
@@ -519,6 +527,10 @@ data class AppSettings(
     val maxFeeIqd: Long = 30000L,
     val activeYear: Long = 2026L,
     val githubRepo: String = "",
+    val driveEnabled: Boolean = false,
+    val driveRootFolderId: String = "",
+    val driveBackupFolderId: String = "",
+    val driveOwnerEmail: String = "",
     val updatedBy: String = "",
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
@@ -680,6 +692,37 @@ object SafeUrlUtils {
     fun isAllowedPdfUrl(raw: String): Boolean {
         val clean = raw.trim()
         return clean.isEmpty() || clean.startsWith("https://", ignoreCase = true)
+    }
+
+    /**
+     * Strictly accepts only safe map/web location links: https://, http:// (with non-empty host),
+     * or geo: coordinates/queries. Plain addresses return false so no button is shown.
+     * Rejects javascript:, file:, content:, data:, intent:, etc.
+     */
+    fun isSafeLocationUrl(raw: String): Boolean {
+        val clean = raw.trim()
+        if (clean.isEmpty() || clean.any { it.isWhitespace() && it != ' ' }) return false
+        val lower = clean.lowercase()
+        return when {
+            lower.startsWith("https://") -> {
+                val rest = clean.substring(8).trimStart('/')
+                rest.isNotEmpty() && !rest.contains(" ") && rest.substringBefore('/').substringBefore('?').contains('.')
+            }
+            lower.startsWith("http://") -> {
+                val rest = clean.substring(7).trimStart('/')
+                rest.isNotEmpty() && !rest.contains(" ") && rest.substringBefore('/').substringBefore('?').contains('.')
+            }
+            lower.startsWith("geo:") -> {
+                val rest = clean.substring(4).trim()
+                rest.isNotEmpty() && !rest.contains("javascript:", ignoreCase = true)
+            }
+            else -> false
+        }
+    }
+
+    fun normalizeLocationUrl(raw: String): String {
+        val clean = raw.trim()
+        return if (isSafeLocationUrl(clean)) clean else ""
     }
 }
 

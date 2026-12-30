@@ -67,10 +67,16 @@ import com.example.ui.theme.ScoutGreenPrimary
 import com.example.ui.theme.StatusAbsent
 import com.example.ui.theme.StatusPresent
 
+import com.example.data.model.ScoutGroup
+import com.example.ui.components.PdfReadyDriveDialog
+import com.example.ui.components.PendingPdfDriveAction
+import com.example.ui.components.rememberDriveAuthController
+
 @Composable
 fun ReportsScreen(
     user: UserAccount,
     activeGroupId: String,
+    activeGroup: ScoutGroup? = null,
     scouts: List<Scout>,
     sessions: List<AttendanceSession>,
     attendanceRecords: List<AttendanceRecord>,
@@ -83,6 +89,10 @@ fun ReportsScreen(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val driveAuth = rememberDriveAuthController(onMessage)
+    val driveMediaFolderId = activeGroup?.driveMediaFolderId.orEmpty()
+    val driveFundFolderId = activeGroup?.driveFundFolderId.orEmpty()
+    var pendingPdfDrive by remember { mutableStateOf<PendingPdfDriveAction?>(null) }
     var periodType by remember { mutableStateOf(ReportPeriodType.MONTHLY) }
     var monthReportMode by remember { mutableStateOf<Boolean?>(null) } // true=planned, false=executed
     var exportingPdf by remember { mutableStateOf(false) }
@@ -182,7 +192,17 @@ fun ReportsScreen(
                     onClick = {
                         try {
                             val file = ExportUtils.exportReportPdf(context, liveReport, periodLabel)
-                            ExportUtils.shareFile(context, file, "application/pdf", "مشاركة تقرير PDF")
+                            if (driveFundFolderId.isNotBlank()) {
+                                pendingPdfDrive = PendingPdfDriveAction(
+                                    file = file,
+                                    title = "التقرير الشامل والمالي — $periodLabel",
+                                    shareTitle = "مشاركة تقرير PDF",
+                                    targetFolderId = driveFundFolderId,
+                                    folderLabel = "التقارير المالية للصندوق"
+                                )
+                            } else {
+                                ExportUtils.shareFile(context, file, "application/pdf", "مشاركة تقرير PDF")
+                            }
                         } catch (e: Exception) {
                             onMessage("تعذّر تصدير ملف PDF: ${e.localizedMessage}")
                         }
@@ -467,17 +487,32 @@ fun ReportsScreen(
                     }
                     exportingPdf = false
                     result.onSuccess { file ->
-                        ExportUtils.shareFile(
-                            context,
-                            file,
-                            "application/pdf",
-                            if (isPlanned) "مشاركة تقرير النشاطات المخططة PDF" else "مشاركة تقرير النشاطات المنفذة PDF"
-                        )
+                        val shareTitle = if (isPlanned) "مشاركة تقرير النشاطات المخططة PDF" else "مشاركة تقرير النشاطات المنفذة PDF"
+                        if (driveMediaFolderId.isNotBlank()) {
+                            pendingPdfDrive = PendingPdfDriveAction(
+                                file = file,
+                                title = if (isPlanned) "تقرير النشاطات المخططة — $selectedMonth/$selectedYear" else "تقرير النشاطات المنفذة — $selectedMonth/$selectedYear",
+                                shareTitle = shareTitle,
+                                targetFolderId = driveMediaFolderId,
+                                folderLabel = "صور الأنشطة والتقارير العامة"
+                            )
+                        } else {
+                            ExportUtils.shareFile(context, file, "application/pdf", shareTitle)
+                        }
                     }.onFailure { err ->
                         onMessage("تعذّر إنشاء التقرير: ${err.localizedMessage ?: "خطأ غير متوقع"}")
                     }
                 }
             }
+        )
+    }
+
+    pendingPdfDrive?.let { pdfAction ->
+        PdfReadyDriveDialog(
+            action = pdfAction,
+            driveAuth = driveAuth,
+            onDismiss = { pendingPdfDrive = null },
+            onMessage = onMessage
         )
     }
 }

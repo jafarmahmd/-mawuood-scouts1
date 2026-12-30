@@ -31,6 +31,8 @@ import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.People
+import androidx.compose.material.icons.rounded.PersonAdd
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.WorkspacePremium
 import androidx.compose.material3.AlertDialog
@@ -102,7 +104,9 @@ fun DashboardScreen(
     onNavigateToActivities: () -> Unit,
     onNavigateToReports: () -> Unit,
     onNavigateToGrowth: () -> Unit,
-    onNavigateToAdmin: () -> Unit
+    onNavigateToAdmin: () -> Unit,
+    onOpenQuickSearch: () -> Unit = {},
+    onQuickAddScout: () -> Unit = {}
 ) {
     var editingGroup by remember { mutableStateOf<GroupRowModel?>(null) }
 
@@ -230,6 +234,42 @@ fun DashboardScreen(
             }
         }
 
+        // Prominent Quick Scout Search Bar (1 tap from Home)
+        item {
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = MaterialTheme.colorScheme.surface,
+                shadowElevation = 1.5.dp,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.8f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(54.dp)
+                    .clickable(onClick = onOpenQuickSearch)
+                    .testTag("dashboard_quick_search_bar")
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(horizontal = 16.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Search,
+                        contentDescription = "بحث سريع عن فرد",
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(22.dp)
+                    )
+                    Spacer(Modifier.width(12.dp))
+                    Text(
+                        text = "بحث سريع عن أي فرد بالاسم أو الرمز أو المدرسة...",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+        }
+
         // Group Filter Chips (for General Supervisor & Category Leader)
         if (user.parsedRole.canViewAllGroups) {
             item {
@@ -317,29 +357,128 @@ fun DashboardScreen(
             }
         }
 
-        // Quick Actions
+        // Large Quick Action Shortcuts for Most-Used Tasks
         item {
-            SectionHeader(title = "الوصول السريع")
-            Spacer(Modifier.height(8.dp))
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                QuickActionTile("الأفراد", Icons.Rounded.People, ScoutGreenPrimary, onNavigateToScouts, Modifier.weight(1f))
-                QuickActionTile("الحضور", Icons.Rounded.CheckCircle, StatusPresent, onNavigateToAttendance, Modifier.weight(1f))
-                QuickActionTile("الأنشطة", Icons.Rounded.EventAvailable, StatusPending, onNavigateToActivities, Modifier.weight(1f))
-            }
+            SectionHeader(title = "الاختصارات السريعة")
             Spacer(Modifier.height(10.dp))
             Row(
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                if (user.parsedRole.canManageScouts) {
+                    QuickActionTile(
+                        label = "إضافة فرد",
+                        subtitle = "تسجيل سريع",
+                        icon = Icons.Rounded.PersonAdd,
+                        color = ScoutGreenPrimary,
+                        onClick = onQuickAddScout,
+                        modifier = Modifier.weight(1f).testTag("shortcut_add_scout")
+                    )
+                } else {
+                    QuickActionTile(
+                        label = "بحث سريع",
+                        subtitle = "الوصول لفرد",
+                        icon = Icons.Rounded.Search,
+                        color = ScoutGreenPrimary,
+                        onClick = onOpenQuickSearch,
+                        modifier = Modifier.weight(1f).testTag("shortcut_quick_search")
+                    )
+                }
+                QuickActionTile(
+                    label = "الأفراد",
+                    subtitle = "${activeScouts.size} نشط",
+                    icon = Icons.Rounded.People,
+                    color = ScoutGreenVibrant,
+                    onClick = onNavigateToScouts,
+                    modifier = Modifier.weight(1f).testTag("shortcut_scouts")
+                )
+            }
+            Spacer(Modifier.height(12.dp))
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                QuickActionTile(
+                    label = "الحضور",
+                    subtitle = "تسجيل الاجتماع",
+                    icon = Icons.Rounded.CheckCircle,
+                    color = StatusPresent,
+                    onClick = onNavigateToAttendance,
+                    modifier = Modifier.weight(1f).testTag("shortcut_attendance")
+                )
+                QuickActionTile(
+                    label = "الأنشطة",
+                    subtitle = "${activities.count { !it.archived }} نشاط",
+                    icon = Icons.Rounded.EventAvailable,
+                    color = StatusPending,
+                    onClick = onNavigateToActivities,
+                    modifier = Modifier.weight(1f).testTag("shortcut_activities")
+                )
+            }
+            Spacer(Modifier.height(12.dp))
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 if (user.parsedRole.canManageFund) {
-                    QuickActionTile("الصندوق", Icons.Rounded.AccountBalanceWallet, ScoutGold, onNavigateToFund, Modifier.weight(1f))
-                    QuickActionTile("التقارير", Icons.Rounded.Assessment, ScoutGreenVibrant, onNavigateToReports, Modifier.weight(1f))
+                    QuickActionTile(
+                        label = "الصندوق",
+                        subtitle = "اشتراكات ومصروف",
+                        icon = Icons.Rounded.AccountBalanceWallet,
+                        color = ScoutGold,
+                        onClick = onNavigateToFund,
+                        modifier = Modifier.weight(1f).testTag("shortcut_fund")
+                    )
+                    QuickActionTile(
+                        label = "التقارير",
+                        subtitle = "ملفات PDF",
+                        icon = Icons.Rounded.Assessment,
+                        color = ScoutGreenVibrant,
+                        onClick = onNavigateToReports,
+                        modifier = Modifier.weight(1f).testTag("shortcut_reports")
+                    )
+                } else {
+                    QuickActionTile(
+                        label = "التطوير",
+                        subtitle = "الشارات والتقييم",
+                        icon = Icons.Rounded.WorkspacePremium,
+                        color = ScoutGold,
+                        onClick = onNavigateToGrowth,
+                        modifier = Modifier.weight(1f).testTag("shortcut_growth")
+                    )
+                    QuickActionTile(
+                        label = "الإدارة",
+                        subtitle = "الحساب والإعدادات",
+                        icon = Icons.Rounded.History,
+                        color = MaterialTheme.colorScheme.primary,
+                        onClick = onNavigateToAdmin,
+                        modifier = Modifier.weight(1f).testTag("shortcut_admin")
+                    )
                 }
-                QuickActionTile("التطوير", Icons.Rounded.WorkspacePremium, ScoutGold, onNavigateToGrowth, Modifier.weight(1f))
-                QuickActionTile("الإدارة", Icons.Rounded.History, MaterialTheme.colorScheme.primary, onNavigateToAdmin, Modifier.weight(1f))
+            }
+            if (user.parsedRole.canManageFund) {
+                Spacer(Modifier.height(12.dp))
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    QuickActionTile(
+                        label = "التطوير",
+                        subtitle = "الشارات والتقييم",
+                        icon = Icons.Rounded.WorkspacePremium,
+                        color = ScoutGold,
+                        onClick = onNavigateToGrowth,
+                        modifier = Modifier.weight(1f).testTag("shortcut_growth")
+                    )
+                    QuickActionTile(
+                        label = "الإدارة",
+                        subtitle = "الأعضاء والنسخ",
+                        icon = Icons.Rounded.History,
+                        color = MaterialTheme.colorScheme.primary,
+                        onClick = onNavigateToAdmin,
+                        modifier = Modifier.weight(1f).testTag("shortcut_admin")
+                    )
+                }
             }
         }
 
@@ -356,14 +495,15 @@ fun DashboardScreen(
             val isSelected = selectedGroupId == group.id
 
             Card(
-                shape = RoundedCornerShape(18.dp),
+                shape = RoundedCornerShape(20.dp),
                 colors = CardDefaults.cardColors(
                     containerColor = if (isSelected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
                     else MaterialTheme.colorScheme.surface
                 ),
+                elevation = CardDefaults.cardElevation(defaultElevation = if (isSelected) 2.dp else 1.dp),
                 border = BorderStroke(
                     width = if (isSelected) 1.5.dp else 1.dp,
-                    color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline.copy(alpha = 0.25f)
+                    color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)
                 ),
                 modifier = Modifier
                     .fillMaxWidth()
@@ -537,42 +677,60 @@ private fun EditGroupDetailsDialog(
 @Composable
 private fun QuickActionTile(
     label: String,
+    subtitle: String,
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     color: Color,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     Card(
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(20.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.2f)),
+        elevation = CardDefaults.cardElevation(defaultElevation = 1.5.dp),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
         modifier = modifier
-            .height(82.dp)
+            .height(84.dp)
             .clickable(onClick = onClick)
     ) {
-        Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center,
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier
                 .fillMaxSize()
-                .padding(8.dp)
+                .padding(horizontal = 14.dp, vertical = 10.dp)
         ) {
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
-                    .size(34.dp)
-                    .clip(CircleShape)
+                    .size(44.dp)
+                    .clip(RoundedCornerShape(14.dp))
                     .background(color.copy(alpha = 0.14f))
             ) {
-                Icon(imageVector = icon, contentDescription = label, tint = color, modifier = Modifier.size(19.dp))
+                Icon(
+                    imageVector = icon,
+                    contentDescription = label,
+                    tint = color,
+                    modifier = Modifier.size(23.dp)
+                )
             }
-            Spacer(Modifier.height(6.dp))
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelMedium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
+            Spacer(Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
         }
     }
 }

@@ -94,10 +94,16 @@ import com.example.ui.theme.StatusExcused
 import com.example.ui.theme.StatusPending
 import com.example.ui.theme.StatusPresent
 
+import com.example.data.model.ScoutGroup
+import com.example.ui.components.PdfReadyDriveDialog
+import com.example.ui.components.PendingPdfDriveAction
+import com.example.ui.components.rememberDriveAuthController
+
 @Composable
 fun FundScreen(
     user: UserAccount,
     activeGroupId: String,
+    activeGroup: ScoutGroup? = null,
     settings: AppSettings?,
     scouts: List<Scout>,
     payments: List<FundPayment>,
@@ -120,6 +126,9 @@ fun FundScreen(
     }
 
     val context = LocalContext.current
+    val driveAuth = rememberDriveAuthController(onMessage)
+    val driveFundFolderId = activeGroup?.driveFundFolderId.orEmpty()
+    var pendingPdfDrive by remember { mutableStateOf<PendingPdfDriveAction?>(null) }
     val defaultFee = settings?.defaultMonthlyFeeIqd ?: 5000L
     val isSupervisor = user.parsedRole == UserRole.GENERAL_SUPERVISOR
 
@@ -208,7 +217,17 @@ fun FundScreen(
                                                 activePaymentsForTotals,
                                                 activeExpensesForTotals
                                             )
-                                            ExportUtils.shareFile(context, file, "application/pdf", "مشاركة تقرير الصندوق PDF")
+                                            if (driveFundFolderId.isNotBlank()) {
+                                                pendingPdfDrive = PendingPdfDriveAction(
+                                                    file = file,
+                                                    title = "تقرير الصندوق — $periodTitle",
+                                                    shareTitle = "مشاركة تقرير الصندوق PDF",
+                                                    targetFolderId = driveFundFolderId,
+                                                    folderLabel = "التقارير المالية للصندوق (بدون إداري الفرقة)"
+                                                )
+                                            } else {
+                                                ExportUtils.shareFile(context, file, "application/pdf", "مشاركة تقرير الصندوق PDF")
+                                            }
                                         }.onFailure { onMessage("تعذّر تصدير التقرير المالي PDF.") }
                                     }
                                 ) {
@@ -423,6 +442,15 @@ fun FundScreen(
                 }
             }
         }
+    }
+
+    pendingPdfDrive?.let { pdfAction ->
+        PdfReadyDriveDialog(
+            action = pdfAction,
+            driveAuth = driveAuth,
+            onDismiss = { pendingPdfDrive = null },
+            onMessage = onMessage
+        )
     }
 
     if (showAddPayment) {

@@ -25,9 +25,15 @@ private val LightColorScheme = lightColorScheme(
     onBackground = TextPrimaryLight,
     surface = NeutralSurfaceLight,
     onSurface = TextPrimaryLight,
+    surfaceContainerLowest = Color.White,
+    surfaceContainerLow = NeutralSurfaceLowLight,
+    surfaceContainer = NeutralSurfaceLowLight,
+    surfaceContainerHigh = NeutralSurfaceHighLight,
+    surfaceContainerHighest = NeutralSurfaceVariantLight,
     surfaceVariant = NeutralSurfaceVariantLight,
     onSurfaceVariant = TextSecondaryLight,
     outline = NeutralOutlineLight,
+    outlineVariant = NeutralOutlineVariantLight,
     error = StatusError,
     onError = Color.White
 )
@@ -47,17 +53,23 @@ private val DarkColorScheme = darkColorScheme(
     onBackground = TextPrimaryDark,
     surface = NeutralSurfaceDark,
     onSurface = TextPrimaryDark,
+    surfaceContainerLowest = NeutralBgDark,
+    surfaceContainerLow = NeutralSurfaceLowDark,
+    surfaceContainer = NeutralSurfaceDark,
+    surfaceContainerHigh = NeutralSurfaceHighDark,
+    surfaceContainerHighest = NeutralSurfaceVariantDark,
     surfaceVariant = NeutralSurfaceVariantDark,
     onSurfaceVariant = TextSecondaryDark,
     outline = NeutralOutlineDark,
+    outlineVariant = NeutralOutlineVariantDark,
     error = StatusErrorDark,
     onError = Color(0xFF690005)
 )
 
 private val AppShapes = Shapes(
-    small = RoundedCornerShape(10.dp),
-    medium = RoundedCornerShape(16.dp),
-    large = RoundedCornerShape(22.dp),
+    small = RoundedCornerShape(12.dp),
+    medium = RoundedCornerShape(18.dp),
+    large = RoundedCornerShape(24.dp),
     extraLarge = RoundedCornerShape(28.dp)
 )
 
